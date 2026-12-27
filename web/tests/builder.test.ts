@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { dragTarget, dropPiece, grabPiece, nudgePiece } from '../builder/drag';
+import { MAX_VERSIONS, addVersion, createVersion, matchingVersion, parseVersions, removeVersion, sameLayout, serializeVersions, type LayoutVersion } from '../builder/versions';
 import { catalog, edgeAt, edgeOnFloor, emptyPlan, footprint, placementError, starterPlan, validatePlan, wallKey, type Furnishing, type Plan } from '../builder/model';
 const fixture = (): Plan => ({ ...emptyPlan(), tiles: Array.from({ length: 16 }, (_, i) => ({ x: i % 4, z: Math.floor(i / 4), surface: 'oak', room: 'living' })) });
 const piece = (patch: Partial<Furnishing> = {}): Furnishing => ({ id: 'test-piece', kind: 'sofa', x: 0, z: 0, rotation: 0, color: catalog.sofa.color, ...patch });
@@ -51,4 +53,58 @@ test('name edits keep the trimmed draft and fall back to the previous name when 
   assert.equal(settledName('  Lola’s house ', 'Our little home'), 'Lola’s house');
   assert.equal(settledName('', 'Our little home'), 'Our little home');
   assert.equal(settledName('   ', 'Kitchen'), 'Kitchen');
+});
+test('dragging keeps the grabbed tile under the pointer and snaps the footprint onto the plot', () => {
+  const sofa = piece({ x: 0, z: 0 }); const grab = grabPiece(sofa, { x: 2, z: 0 });
+  assert.deepEqual(grab, { id: 'test-piece', dx: 2, dz: 0 });
+  assert.deepEqual(dragTarget(sofa, grab, { x: 3, z: 2 }), { x: 1, z: 2 });
+  assert.deepEqual(dragTarget(sofa, grab, { x: 1, z: 25 }), { x: 0, z: 19 });
+  assert.deepEqual(dragTarget(sofa, grab, { x: 30, z: -4 }), { x: 17, z: 0 });
+  const turned = piece({ rotation: 90 }); assert.deepEqual(dragTarget(turned, grabPiece(turned, { x: 5, z: 9 }), { x: 19, z: 19 }), { x: 19, z: 17 });
+});
+test('dropping a dragged piece applies the existing floor, collision and wall rules', () => {
+  const p = fixture(); p.furniture.push(piece(), piece({ id: 'chair', kind: 'chair', x: 3, z: 3 }));
+  const moved = dropPiece(p, 'test-piece', { x: 1, z: 2 }); assert.equal(moved.error, ''); assert.equal(moved.moved, true);
+  assert.deepEqual(moved.plan.furniture.find(f => f.id === 'test-piece'), piece({ x: 1, z: 2 })); assert.equal(p.furniture[0].x, 0);
+  assert.match(dropPiece(p, 'test-piece', { x: 1, z: 3 }).error, /Another piece/);
+  assert.match(dropPiece(p, 'test-piece', { x: 2, z: 0 }).error, /whole piece/);
+  p.walls.push({ axis: 'v', x: 2, z: 1, kind: 'wall' }); assert.match(dropPiece(p, 'test-piece', { x: 0, z: 1 }).error, /wall crosses/);
+  const same = dropPiece(p, 'test-piece', { x: 0, z: 0 }); assert.equal(same.moved, false); assert.equal(same.plan, p);
+  assert.match(dropPiece(p, 'missing', { x: 0, z: 0 }).error, /no longer/);
+  p.furniture.push(piece({ id: 'rug', kind: 'rug', x: 0, z: 2 })); assert.equal(dropPiece(p, 'chair', { x: 0, z: 3 }).error, '');
+});
+test('arrow-key nudges move one tile and refuse to leave the plot or overlap', () => {
+  const p = fixture(); p.furniture.push(piece({ id: 'chair', kind: 'chair', x: 0, z: 1 }), piece({ x: 0, z: 0 }));
+  assert.equal(nudgePiece(p, 'chair', 1, 0).plan.furniture[0].x, 1);
+  assert.match(nudgePiece(p, 'chair', -1, 0).error, /leave the plot/);
+  assert.match(nudgePiece(p, 'chair', 0, -1).error, /Another piece/);
+});
+const version = (plan: Plan, name: string, at: string, id: string) => createVersion(plan, name, new Date(at), id);
+test('layout versions are named or timestamped, newest first and capped', () => {
+  const a = version(fixture(), '  Before the new sofa  ', '2026-12-27T10:00:00Z', 'a'); assert.equal(a.name, 'Before the new sofa');
+  const b = version(starterPlan(), '', '2026-12-27T11:30:00Z', 'b'); assert.ok(b.name.length > 0); assert.notEqual(b.name, 'Before the new sofa');
+  assert.deepEqual(addVersion([a], b).map(v => v.id), ['b', 'a']);
+  let list: LayoutVersion[] = [];
+  for (let i = 0; i < MAX_VERSIONS + 3; i++) list = addVersion(list, version(fixture(), `v${i}`, new Date(Date.UTC(2026, 0, 1, i)).toISOString(), `v${i}`));
+  assert.equal(list.length, MAX_VERSIONS); assert.equal(list[0].id, `v${MAX_VERSIONS + 2}`); assert.equal(list.at(-1)!.id, 'v3');
+  assert.deepEqual(removeVersion(list, 'v10').some(v => v.id === 'v10'), false);
+});
+test('versions copy the layout, find a matching save and survive storage round-trips', () => {
+  const p = fixture(); const v = version(p, 'Kept', '2026-12-27T10:00:00Z', 'kept');
+  p.tiles.pop(); assert.equal(v.plan.tiles.length, 16);
+  assert.equal(matchingVersion([v], fixture())?.id, 'kept'); assert.equal(matchingVersion([v], p), undefined);
+  assert.equal(sameLayout(v.plan, fixture()), true);
+  const older = version(starterPlan(), 'Older', '2026-12-26T10:00:00Z', 'older');
+  assert.deepEqual(parseVersions(serializeVersions([older, v])).map(x => x.id), ['kept', 'older']);
+  assert.deepEqual(parseVersions(serializeVersions([v]))[0], v); assert.deepEqual(parseVersions(null), []);
+});
+test('stored versions with broken layouts or fields are rejected, not silently replaced', () => {
+  const good = version(fixture(), 'Good', '2026-12-27T10:00:00Z', 'good');
+  const bad: unknown[] = [
+    { ...good, id: 'has spaces' }, { ...good, name: '' }, { ...good, savedAt: 'yesterday' },
+    { ...good, plan: { ...good.plan, schema: 2 } }, { ...good, plan: { ...good.plan, furniture: [piece({ x: 3 })] } },
+  ];
+  for (const entry of bad) assert.throws(() => parseVersions(JSON.stringify([good, entry])));
+  for (const raw of ['{', '{}', '"text"']) assert.throws(() => parseVersions(raw));
+  assert.equal('extra' in parseVersions(JSON.stringify([{ ...good, extra: 1, plan: { ...good.plan, token: 'x' } }]))[0].plan, false);
 });

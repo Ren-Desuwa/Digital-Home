@@ -2,6 +2,7 @@ import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { SIZE, catalog, edgeAt, footprint, surfaces, type Furnishing, type Hit, type Plan, type Wall } from './model';
 
+export type DragHandlers = { start: (itemId: string, tile: { x: number; z: number }) => boolean; move: (tile: { x: number; z: number }) => void; drop: (tile: { x: number; z: number } | null) => void };
 export type SceneOptions = { edit: boolean; tool: string; top: boolean; cutaway: boolean; grid: boolean; selected: string };
 export class HomeScene {
   renderer: T.WebGLRenderer;
@@ -19,10 +20,11 @@ export class HomeScene {
   ground = new T.Plane(new T.Vector3(0, 1, 0), 0);
   resize: ResizeObserver;
   dirty = true;
-  down: { x: number; y: number; hit: Hit | null; paint: boolean } | null = null;
+  down: { x: number; y: number; hit: Hit | null; paint: boolean; drag: string; dragging: boolean; tile: { x: number; z: number } | null } | null = null;
+  dragHidden = '';
   lastStamp = '';
   savedPosition = new T.Vector3(27, 24, 29);
-  constructor(readonly host: HTMLElement, plan: Plan, options: SceneOptions, readonly onHit: (hit: Hit, paint: boolean) => void, readonly onHover: (hit: Hit | null) => void, readonly onEnd: () => void) {
+  constructor(readonly host: HTMLElement, plan: Plan, options: SceneOptions, readonly onHit: (hit: Hit, paint: boolean) => void, readonly onHover: (hit: Hit | null) => void, readonly onEnd: () => void, readonly onDrag?: DragHandlers) {
     this.plan = plan; this.options = options;
     this.renderer = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -85,6 +87,7 @@ export class HomeScene {
     const { w, d } = catalog[item.kind];
     root.position.set(item.x + footprint(item).w / 2, .08, item.z + footprint(item).d / 2);
     root.rotation.y = -item.rotation * Math.PI / 180;
+    if (!ghost && item.id === this.dragHidden) root.visible = false;
     const color = ghost ? (valid ? '#71906a' : '#d57b65') : item.color;
     const add = (x: number, y: number, z: number, a: number, b: number, c: number, shade = color) => this.box(root, x - w / 2, y, z - d / 2, a, b, c, ghost ? color : shade, ghost ? .55 : 1);
     if (item.kind === 'sofa' || item.kind === 'chair') {
@@ -177,6 +180,21 @@ export class HomeScene {
     } else this.box(this.preview, hit.x, .09, hit.z, 1, .07, 1, color, .65);
     this.dirty = true;
   }
+  /** Ghost of the piece being dragged, green where it fits and red where a placement rule blocks it. */
+  dragPreview(item: Furnishing | null, valid: boolean) {
+    this.clear(this.preview);
+    if (item) this.furniture(item, this.preview, true, valid);
+    this.dirty = true;
+  }
+  setHidden(id: string) {
+    this.dragHidden = id;
+    for (const child of this.content.children) if (child.userData.itemId) child.visible = child.userData.itemId !== id;
+    this.dirty = true;
+  }
+  endDrag(tile: { x: number; z: number } | null) {
+    this.setHidden(''); this.clear(this.preview); this.host.style.cursor = ''; this.dirty = true;
+    this.onDrag?.drop(tile);
+  }
   hit(event: PointerEvent): Hit | null {
     const rect = this.host.getBoundingClientRect();
     this.pointer.set((event.clientX - rect.left) / rect.width * 2 - 1, -(event.clientY - rect.top) / rect.height * 2 + 1);
@@ -197,20 +215,35 @@ export class HomeScene {
   pointerDown = (e: PointerEvent) => {
     if (e.button !== 0 || !e.isPrimary) { this.pointerCancel(); return; }
     const hit = this.hit(e); const paint = this.options.edit && ['floor', 'room', 'wall', 'erase-floor', 'erase-wall'].includes(this.options.tool) && e.pointerType !== 'touch';
-    this.down = { x: e.clientX, y: e.clientY, hit, paint }; this.lastStamp = hit ? this.stamp(hit) : '';
-    if (paint && hit) { this.host.setPointerCapture(e.pointerId); this.onHit(hit, true); }
+    // In Build mode with Select, pressing on a piece arms a drag. One finger or the left button moves furniture;
+    // the right button, two fingers and Camera mode stay with the camera.
+    const drag = this.onDrag && this.options.edit && this.options.tool === 'select' && hit?.itemId ? hit.itemId : '';
+    this.down = { x: e.clientX, y: e.clientY, hit, paint, drag, dragging: false, tile: hit ? { x: hit.x, z: hit.z } : null }; this.lastStamp = hit ? this.stamp(hit) : '';
+    if ((paint || drag) && hit) this.host.setPointerCapture(e.pointerId);
+    if (paint && hit) this.onHit(hit, true);
   };
   pointerMove = (e: PointerEvent) => {
     if (!e.isPrimary) return;
-    const hit = this.hit(e); this.onHover(hit);
+    const hit = this.hit(e);
+    if (this.down?.drag) {
+      if (!this.down.dragging && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) >= 6 && this.down.tile) {
+        if (!this.onDrag!.start(this.down.drag, this.down.tile)) { this.down.drag = ''; return; }
+        this.down.dragging = true; this.setHidden(this.down.drag); this.host.style.cursor = 'grabbing';
+      }
+      if (this.down.dragging) { if (hit) this.down.tile = { x: hit.x, z: hit.z }; if (this.down.tile) this.onDrag!.move(this.down.tile); }
+      return;
+    }
+    if (!this.down) this.host.style.cursor = this.options.edit && this.options.tool === 'select' && hit?.itemId ? 'grab' : '';
+    this.onHover(hit);
     if (this.down?.paint && hit && this.stamp(hit) !== this.lastStamp) { this.lastStamp = this.stamp(hit); this.onHit(hit, true); }
   };
   pointerUp = (e: PointerEvent) => {
-    if (this.down && !this.down.paint && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 8) { const hit = this.hit(e); if (hit) this.onHit(hit, false); }
+    if (this.down?.dragging) { const hit = this.hit(e); this.endDrag(hit ? { x: hit.x, z: hit.z } : this.down.tile); }
+    else if (this.down && !this.down.paint && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 8) { const hit = this.hit(e); if (hit) this.onHit(hit, false); }
     this.down = null; this.lastStamp = ''; this.onEnd(); if (this.host.hasPointerCapture(e.pointerId)) this.host.releasePointerCapture(e.pointerId);
   };
-  pointerCancel = () => { this.down = null; this.lastStamp = ''; this.onEnd(); };
-  pointerLeave = () => { if (!this.down?.paint) this.onHover(null); };
+  pointerCancel = () => { if (this.down?.dragging) this.endDrag(null); this.down = null; this.lastStamp = ''; this.onEnd(); };
+  pointerLeave = () => { if (!this.down?.paint && !this.down?.dragging) { this.onHover(null); if (!this.down) this.host.style.cursor = ''; } };
   orbit(delta: number) {
     const p = this.camera.position.clone().sub(this.controls.target); p.applyAxisAngle(new T.Vector3(0, 1, 0), delta); this.camera.position.copy(this.controls.target).add(p); this.controls.update(); this.dirty = true;
   }

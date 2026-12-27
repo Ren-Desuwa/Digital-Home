@@ -7,6 +7,8 @@ import type { HomeScene } from './scene';
 import { NameInput } from './NameInput';
 import { connectHousehold, saveHouseholdLayout, type StudioBackend } from './household';
 import RoomRoutines from './RoomRoutines';
+import { dragTarget, dropPiece, grabPiece, nudgePiece, type Grab } from './drag';
+import { MAX_VERSIONS, VERSIONS_KEY, addVersion, createVersion, matchingVersion, parseVersions, removeVersion, sameLayout, serializeVersions, versionLabel, type LayoutVersion } from './versions';
 import './studio.css';
 
 type Tool = 'select' | 'orbit' | 'floor' | 'room' | 'wall' | 'door' | 'window' | 'furniture' | 'erase-floor' | 'erase-wall';
@@ -16,6 +18,23 @@ const tools: { id: Tool; label: string; icon: typeof Square }[] = [
   { id: 'select', label: 'Select', icon: MousePointer2 }, { id: 'floor', label: 'Floors', icon: Grid2X2 }, { id: 'wall', label: 'Walls', icon: Columns3 },
   { id: 'door', label: 'Doors', icon: DoorOpen }, { id: 'window', label: 'Windows', icon: Square }, { id: 'erase-floor', label: 'Erase', icon: Eraser },
 ];
+// Small read-only drawing of a saved version for the version list.
+function PlanThumb({ plan }: { plan: Plan }) {
+  const xs = plan.tiles.map(t => t.x), zs = plan.tiles.map(t => t.z);
+  const minX = xs.length ? Math.min(...xs) : 0, minZ = zs.length ? Math.min(...zs) : 0;
+  const w = xs.length ? Math.max(...xs) - minX + 1 : SIZE, d = zs.length ? Math.max(...zs) - minZ + 1 : SIZE;
+  return <svg className="version-thumb" viewBox={`${minX - .5} ${minZ - .5} ${w + 1} ${d + 1}`} aria-hidden="true">
+    {plan.tiles.map(t => <rect key={tileKey(t)} x={t.x} y={t.z} width="1" height="1" fill={surfaces.find(s => s.id === t.surface)?.color} />)}
+    {plan.furniture.map(f => { const s = footprint(f); return <rect key={f.id} x={f.x + .12} y={f.z + .12} width={s.w - .24} height={s.d - .24} rx=".15" fill={f.color} />; })}
+    {plan.walls.map(wl => <line key={wallKey(wl)} x1={wl.x} y1={wl.z} x2={wl.x + (wl.axis === 'h' ? 1 : 0)} y2={wl.z + (wl.axis === 'v' ? 1 : 0)} stroke={wl.kind === 'wall' ? '#655f4f' : '#bb916c'} strokeWidth=".16" />)}
+  </svg>;
+}
+/** Pointer position in floor-plan (viewBox) coordinates, padding and letterboxing included. */
+function planPoint(svg: SVGSVGElement, clientX: number, clientY: number) {
+  const matrix = svg.getScreenCTM(); if (!matrix) return null;
+  const p = new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse());
+  return p.x >= 0 && p.x < SIZE && p.y >= 0 && p.y < SIZE ? { x: Math.floor(p.x), z: Math.floor(p.y), px: p.x, pz: p.y } : null;
+}
 function download(url: string, name: string) { const a = document.createElement('a'); a.href = url; a.download = name; a.click(); }
 
 export default function Studio() {
@@ -50,6 +69,16 @@ export default function Studio() {
   const householdVersion = useRef(0);
   const household = backend.kind === 'household' ? backend : null;
   const viewOnly = !!household && !household.canEdit;
+  const [versions, setVersions] = useState<LayoutVersion[]>([]);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [versionsBlocked, setVersionsBlocked] = useState(false);
+  const [versionName, setVersionName] = useState('');
+  const [previewId, setPreviewId] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState('');
+  const [planDrag, setPlanDrag] = useState<{ id: string; x: number; z: number; valid: boolean } | null>(null);
+  const grab = useRef<Grab | null>(null);
+  const planPointer = useRef<{ id: string; x: number; y: number; pointerId: number; dragging: boolean; tile: { x: number; z: number } } | null>(null);
+  const suppressClick = useRef(false);
   const sceneHost = useRef<HTMLDivElement>(null);
   const scene = useRef<HomeScene | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
@@ -57,20 +86,24 @@ export default function Studio() {
   const painting = useRef(false);
   const savedPlan = useRef('');
   const plan = history.present;
+  const preview = versions.find(v => v.id === previewId) || null;
+  // While a saved version is previewed, the views show it read-only; the working layout and autosave are untouched.
+  const shown = preview ? preview.plan : plan;
   const item = plan.furniture.find(f => f.id === selected);
   const room = plan.rooms.find(r => r.id === roomId) || plan.rooms[0];
-  const options = { edit: mode === 'build', tool: mode === 'build' ? tool : 'orbit', top, cutaway, grid, selected };
-  const callbacks = useRef({ hit: (_hit: Hit, _paint: boolean) => {}, hover: (_hit: Hit | null) => {} });
+  const options = { edit: mode === 'build' && !preview, tool: mode === 'build' && !preview ? tool : 'orbit', top, cutaway, grid, selected: preview ? '' : selected };
+  const callbacks = useRef({ hit: (_hit: Hit, _paint: boolean) => {}, hover: (_hit: Hit | null) => {}, dragStart: (_id: string, _tile: { x: number; z: number }) => false as boolean, dragMove: (_tile: { x: number; z: number }) => {}, drop: (_tile: { x: number; z: number } | null) => {} });
 
   function commit(next: Plan, paint = false) {
     const h = current.current;
     if (JSON.stringify(next) === JSON.stringify(h.present)) return;
     const nextHistory = { past: paint && painting.current ? h.past : [...h.past.slice(-59), h.present], present: next, future: [] };
     if (paint) painting.current = true;
+    setPreviewId('');
     current.current = nextHistory; setHistory(nextHistory); setSaved('Unsaved changes');
   }
-  function undo() { const h = current.current; if (!h.past.length) return; setSaved('Unsaved changes'); const next = { past: h.past.slice(0, -1), present: h.past[h.past.length - 1], future: [h.present, ...h.future] }; current.current = next; setHistory(next); setSelected(''); setMoving(''); painting.current = false; }
-  function redo() { const h = current.current; if (!h.future.length) return; setSaved('Unsaved changes'); const next = { past: [...h.past, h.present], present: h.future[0], future: h.future.slice(1) }; current.current = next; setHistory(next); setSelected(''); setMoving(''); }
+  function undo() { setPreviewId(''); const h = current.current; if (!h.past.length) return; setSaved('Unsaved changes'); const next = { past: h.past.slice(0, -1), present: h.past[h.past.length - 1], future: [h.present, ...h.future] }; current.current = next; setHistory(next); setSelected(''); setMoving(''); painting.current = false; }
+  function redo() { setPreviewId(''); const h = current.current; if (!h.future.length) return; setSaved('Unsaved changes'); const next = { past: [...h.past, h.present], present: h.future[0], future: h.future.slice(1) }; current.current = next; setHistory(next); setSelected(''); setMoving(''); }
   function save(p = current.current.present) {
     try { validatePlan(p); const value = JSON.stringify(p); localStorage.setItem(STORAGE_KEY, value); savedPlan.current = value; setSaved('Saved in this browser'); setStorageBlocked(false); return true; }
     catch { setSaved('Couldn’t save on this device'); setNotice('Browser storage is unavailable or full. Export your layout to keep a copy.'); return false; }
@@ -101,6 +134,8 @@ export default function Studio() {
     let cancelled = false;
     connectHousehold().then(found => {
       if (cancelled) return;
+      try { setVersions(parseVersions(localStorage.getItem(VERSIONS_KEY))); }
+      catch { setVersionsBlocked(true); }
       if (found.kind === 'household') {
         setBackend(found); householdVersion.current = found.version;
         const p = found.plan || found.migrated?.plan;
@@ -129,6 +164,7 @@ export default function Studio() {
   useEffect(() => {
     if (!ready) return;
     const listener = (e: StorageEvent) => {
+      if (e.key === VERSIONS_KEY) { try { setVersions(parseVersions(e.newValue)); setVersionsBlocked(false); } catch { setVersionsBlocked(true); } }
       if (e.key === STORAGE_KEY && e.newValue && e.newValue !== savedPlan.current) { setStorageBlocked(true); setSaved('Changed in another tab'); setNotice('This home changed in another tab. Export your work, then reload to use that version. Automatic saving is paused.'); }
     };
     window.addEventListener('storage', listener); return () => window.removeEventListener('storage', listener);
@@ -139,16 +175,22 @@ export default function Studio() {
     import('./scene').then(({ HomeScene }) => {
       if (disposed || !sceneHost.current) return;
       try {
-        scene.current = new HomeScene(sceneHost.current, current.current.present, options, (h, p) => callbacks.current.hit(h, p), h => callbacks.current.hover(h), () => { painting.current = false; });
+        scene.current = new HomeScene(sceneHost.current, current.current.present, options, (h, p) => callbacks.current.hit(h, p), h => callbacks.current.hover(h), () => { painting.current = false; }, { start: (id, tile) => callbacks.current.dragStart(id, tile), move: tile => callbacks.current.dragMove(tile), drop: tile => callbacks.current.drop(tile) });
         setSceneReady(true);
       } catch { setFallback(true); setNotice('3D is unavailable in this browser. You can still build in the interactive floor plan.'); }
     }).catch(() => { if (!disposed) { setFallback(true); setNotice('The 3D view could not load. The floor plan is available.'); } });
     return () => { disposed = true; scene.current?.dispose(); scene.current = null; setSceneReady(false); };
   }, [fallback]);
-  useEffect(() => { scene.current?.update(plan, options); }, [plan, tool, top, cutaway, grid, selected, mode, sceneReady]);
+  useEffect(() => { scene.current?.update(shown, options); }, [shown, tool, top, cutaway, grid, selected, mode, sceneReady]);
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest('input,select,textarea,dialog') || newDialog || help) return;
+      if ((e.target as HTMLElement).closest('input,select,textarea,dialog') || newDialog || help || versionsOpen) return;
+      if (preview) { if (e.key === 'Escape') setPreviewId(''); return; }
+      const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      if (arrows[e.key] && selected && mode === 'build' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault(); const [dx, dz] = arrows[e.key]; const result = nudgePiece(plan, selected, dx, dz);
+        if (result.error) setNotice(result.error); else if (result.moved) commit(result.plan); return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (!viewOnly && (household || !storageBlocked)) saveHome(); }
       if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && mode === 'build') rotate();
@@ -157,7 +199,7 @@ export default function Studio() {
     };
     window.addEventListener('keydown', keys); return () => window.removeEventListener('keydown', keys);
   });
-  useEffect(() => { if (newDialog || help) modalRef.current?.showModal(); else modalRef.current?.close(); }, [newDialog, help]);
+  useEffect(() => { if (newDialog || help || versionsOpen) { if (!modalRef.current?.open) modalRef.current?.showModal(); } else modalRef.current?.close(); }, [newDialog, help, versionsOpen]);
   useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(''), 6000); return () => clearTimeout(t); }, [notice]);
   useEffect(() => { if (!plan.rooms.some(r => r.id === roomId)) setRoomId(plan.rooms[0].id); if (selected && !plan.furniture.some(f => f.id === selected)) setSelected(''); }, [plan, roomId, selected]);
 
@@ -175,6 +217,24 @@ export default function Studio() {
   callbacks.current.hover = hit => {
     setCursor(hit);
     scene.current?.hover(hit, hit && tool === 'furniture' ? candidate(hit) : null, !hit || !errorFor(hit));
+  };
+  callbacks.current.dragStart = (id, tile) => {
+    const piece = plan.furniture.find(f => f.id === id);
+    if (!piece || mode !== 'build' || preview) return false;
+    grab.current = grabPiece(piece, tile); setSelected(id); return true;
+  };
+  callbacks.current.dragMove = tile => {
+    const piece = plan.furniture.find(f => f.id === grab.current?.id);
+    if (!piece || !grab.current) return;
+    const ghost = { ...piece, ...dragTarget(piece, grab.current, tile) };
+    scene.current?.dragPreview(ghost, !placementError(plan, ghost));
+  };
+  callbacks.current.drop = tile => {
+    const g = grab.current; grab.current = null;
+    const piece = plan.furniture.find(f => f.id === g?.id);
+    if (!g || !piece || !tile) return;
+    const result = dropPiece(plan, g.id, dragTarget(piece, g, tile));
+    if (result.error) setNotice(`${result.error} The piece stayed where it was.`); else if (result.moved) commit(result.plan);
   };
   callbacks.current.hit = (hit, paint) => {
     if (mode === 'explore' || tool === 'select' || tool === 'orbit') {
@@ -217,7 +277,36 @@ export default function Studio() {
     catch (error) { setNotice(error instanceof SyntaxError ? 'That file is not valid JSON.' : (error as Error).message); }
     e.target.value = '';
   }
-  const hint = mode === 'explore' || tool === 'orbit' ? 'Drag to orbit · scroll to zoom · two fingers to pan' : tool === 'furniture' ? `${moving ? 'Move' : 'Place'} ${catalog[kind].name.toLowerCase()} · R to rotate · right-drag to orbit` : tool === 'select' ? 'Select a piece or room · right-drag to orbit · scroll to zoom' : ['wall', 'door', 'window', 'erase-wall'].includes(tool) ? 'Choose a tile edge · drag to draw walls · right-drag to orbit' : 'Click or drag across tiles · right-drag to orbit · scroll to zoom';
+  function closeDialogs() { setNewDialog(false); setHelp(false); setVersionsOpen(false); setConfirmDelete(''); }
+  function writeVersions(change: (list: LayoutVersion[]) => LayoutVersion[]) {
+    if (versionsBlocked) { setNotice('Saved versions in this browser could not be read, so they were left untouched. Export your layout to keep a copy.'); return null; }
+    try { const list = change(parseVersions(localStorage.getItem(VERSIONS_KEY))); localStorage.setItem(VERSIONS_KEY, serializeVersions(list)); setVersions(list); return list; }
+    catch { setNotice('Couldn’t save versions on this device. Browser storage may be full or turned off. Export your layout to keep a copy.'); return null; }
+  }
+  function saveVersion() {
+    const existing = matchingVersion(versions, plan);
+    if (existing) { setNotice(`This layout is already saved as “${existing.name}”.`); return; }
+    let version: LayoutVersion;
+    try { version = createVersion(plan, versionName, new Date(), crypto.randomUUID()); } catch { setNotice('This layout could not be saved as a version.'); return; }
+    const full = versions.length >= MAX_VERSIONS;
+    if (writeVersions(list => addVersion(list, version))) { setVersionName(''); setNotice(full ? `Saved “${version.name}”. The oldest version was removed to keep ${MAX_VERSIONS}.` : `Saved “${version.name}”.`); }
+  }
+  function restoreVersion(version: LayoutVersion) {
+    closeDialogs(); if (viewOnly) return;
+    if (sameLayout(version.plan, plan)) { setPreviewId(''); setNotice('This version is already your current layout.'); return; }
+    // Keep the layout being replaced as a version too, so restoring never loses work after the undo history is gone.
+    if (!versionsBlocked && !matchingVersion(versions, plan)) {
+      try { const keep = createVersion(plan, `Before restoring ${version.name}`, new Date(), crypto.randomUUID()); writeVersions(list => addVersion(list, keep)); } catch { /* the restore itself can still be undone */ }
+    }
+    commit(version.plan); setRoomId(version.plan.rooms[0].id); setSelected(''); chooseTool('select');
+    setNotice(`Restored “${version.name}”. Undo brings back the layout you had.${household ? ' Save home to share it with your household.' : ''}`);
+  }
+  function deleteVersion(version: LayoutVersion) {
+    if (writeVersions(list => removeVersion(list, version.id))) { if (previewId === version.id) setPreviewId(''); setNotice(`Deleted “${version.name}”.`); }
+    setConfirmDelete('');
+  }
+  function cancelPlanDrag() { planPointer.current = null; grab.current = null; setPlanDrag(null); }
+  const hint = mode === 'explore' || tool === 'orbit' ? 'Drag to orbit · scroll to zoom · two fingers to pan' : tool === 'furniture' ? `${moving ? 'Move' : 'Place'} ${catalog[kind].name.toLowerCase()} · R to rotate · right-drag to orbit` : tool === 'select' ? 'Drag a piece to move it · arrow keys nudge · right-drag to orbit · scroll to zoom' : ['wall', 'door', 'window', 'erase-wall'].includes(tool) ? 'Choose a tile edge · drag to draw walls · right-drag to orbit' : 'Click or drag across tiles · right-drag to orbit · scroll to zoom';
   const keyboardHit: Hit = { x: keyboardX, z: keyboardZ, edge: { x: keyboardX, z: keyboardZ, axis: edgeAxis, kind: 'wall' } };
 
   return <main className="studio">
@@ -248,15 +337,33 @@ export default function Studio() {
         <div className={`scene-area tool-${tool}`}>
           {!fallback && <div className="three-host" ref={sceneHost} />}
           {!fallback && !sceneReady && <div className="scene-loading"><House size={28} /><span>Opening your little home…</span></div>}
-          {fallback && <svg className="floorplan" viewBox="-1 -1 22 22" role="group" aria-label="Interactive floor plan" onPointerMove={e => { const r = e.currentTarget.getBoundingClientRect(); const scale = Math.min(r.width, r.height) / 22; const px = (e.clientX - r.left - (r.width - scale * 22) / 2) / scale - 1, pz = (e.clientY - r.top - (r.height - scale * 22) / 2) / scale - 1; if (px >= 0 && px < SIZE && pz >= 0 && pz < SIZE) setCursor({ x: Math.floor(px), z: Math.floor(pz), edge: edgeAt(px, pz) }); }}>
-            {Array.from({ length: SIZE * SIZE }, (_, i) => { const x = i % SIZE, z = Math.floor(i / SIZE), t = plan.tiles.find(t => t.x === x && t.z === z); return <rect key={i} x={x} y={z} width=".99" height=".99" fill={t ? surfaces.find(s => s.id === t.surface)!.color : '#d4dbc8'} stroke={grid ? '#b5bfa9' : 'none'} strokeWidth=".025" onClick={() => callbacks.current.hit(cursor && cursor.x === x && cursor.z === z ? cursor : { x, z, edge: { x, z, axis: edgeAxis, kind: 'wall' } }, false)}><title>{t ? plan.rooms.find(r => r.id === t.room)?.name : 'Empty tile'} · {x}, {z}</title></rect>; })}
-            {plan.furniture.map(f => { const { w, d } = footprint(f); return <g key={f.id} onClick={e => { e.stopPropagation(); callbacks.current.hit({ x: f.x, z: f.z, edge: edgeAt(f.x, f.z), itemId: f.id }, false); }}><rect x={f.x + .08} y={f.z + .08} width={w - .16} height={d - .16} rx=".12" fill={f.color} stroke={f.id === selected ? '#a06c45' : '#736b5a'} strokeWidth={f.id === selected ? .09 : .025} /><text x={f.x + w / 2} y={f.z + d / 2 + .1} fontSize=".26" textAnchor="middle" fill="#3c483c" pointerEvents="none">{catalog[f.kind].name.split(' ').at(-1)}</text></g>; })}
-            {plan.walls.map(w => <line key={wallKey(w)} x1={w.x} y1={w.z} x2={w.x + (w.axis === 'h' ? 1 : 0)} y2={w.z + (w.axis === 'v' ? 1 : 0)} stroke={w.kind === 'door' ? '#bb916c' : w.kind === 'window' ? '#7caaa7' : '#655f4f'} strokeWidth={w.kind === 'wall' ? .12 : .07} strokeDasharray={w.kind === 'door' ? '.2 .2' : undefined} pointerEvents="none" />)}
+          {fallback && <svg className={`floorplan ${mode === 'build' && tool === 'select' && !preview ? 'can-drag' : ''}`} viewBox="-1 -1 22 22" role="group" aria-label="Interactive floor plan"
+            onPointerDown={e => { if (!e.isPrimary) cancelPlanDrag(); }}
+            onPointerMove={e => {
+              const t = planPoint(e.currentTarget, e.clientX, e.clientY); if (t) setCursor({ x: t.x, z: t.z, edge: edgeAt(t.px, t.pz) });
+              const p = planPointer.current; if (!p || e.pointerId !== p.pointerId) return;
+              if (!p.dragging && Math.hypot(e.clientX - p.x, e.clientY - p.y) >= 4) { p.dragging = true; setSelected(p.id); }
+              const piece = plan.furniture.find(f => f.id === p.id);
+              if (p.dragging && t && piece && grab.current) { p.tile = { x: t.x, z: t.z }; const target = dragTarget(piece, grab.current, t); setPlanDrag({ id: piece.id, ...target, valid: !placementError(plan, { ...piece, ...target }) }); }
+            }}
+            onPointerUp={e => {
+              const p = planPointer.current; if (!p || e.pointerId !== p.pointerId) return;
+              if (p.dragging) { suppressClick.current = true; setTimeout(() => { suppressClick.current = false; }, 0); callbacks.current.drop(p.tile); }
+              planPointer.current = null; grab.current = null; setPlanDrag(null);
+            }}
+            onPointerCancel={cancelPlanDrag}>
+            {Array.from({ length: SIZE * SIZE }, (_, i) => { const x = i % SIZE, z = Math.floor(i / SIZE), t = shown.tiles.find(t => t.x === x && t.z === z); return <rect key={i} x={x} y={z} width=".99" height=".99" fill={t ? surfaces.find(s => s.id === t.surface)!.color : '#d4dbc8'} stroke={grid ? '#b5bfa9' : 'none'} strokeWidth=".025" onClick={() => !suppressClick.current && callbacks.current.hit(cursor && cursor.x === x && cursor.z === z ? cursor : { x, z, edge: { x, z, axis: edgeAxis, kind: 'wall' } }, false)}><title>{t ? shown.rooms.find(r => r.id === t.room)?.name : 'Empty tile'} · {x}, {z}</title></rect>; })}
+            {shown.furniture.map(f => { const { w, d } = footprint(f); return <g key={f.id} opacity={planDrag?.id === f.id ? .35 : 1}
+              onPointerDown={e => { if (preview || mode !== 'build' || tool !== 'select' || e.button !== 0 || !e.isPrimary) return; const svg = e.currentTarget.ownerSVGElement; if (!svg) return; svg.setPointerCapture(e.pointerId); const t = planPoint(svg, e.clientX, e.clientY); planPointer.current = { id: f.id, x: e.clientX, y: e.clientY, pointerId: e.pointerId, dragging: false, tile: t ? { x: t.x, z: t.z } : { x: f.x, z: f.z } }; grab.current = grabPiece(f, planPointer.current.tile); }}
+              onClick={e => { e.stopPropagation(); if (!suppressClick.current) callbacks.current.hit({ x: f.x, z: f.z, edge: edgeAt(f.x, f.z), itemId: f.id }, false); }}><rect x={f.x + .08} y={f.z + .08} width={w - .16} height={d - .16} rx=".12" fill={f.color} stroke={f.id === selected ? '#a06c45' : '#736b5a'} strokeWidth={f.id === selected ? .09 : .025} /><text x={f.x + w / 2} y={f.z + d / 2 + .1} fontSize=".26" textAnchor="middle" fill="#3c483c" pointerEvents="none">{catalog[f.kind].name.split(' ').at(-1)}</text></g>; })}
+            {planDrag && (() => { const f = plan.furniture.find(i => i.id === planDrag.id); if (!f) return null; const { w, d } = footprint(f); return <rect x={planDrag.x + .08} y={planDrag.z + .08} width={w - .16} height={d - .16} rx=".12" fill={planDrag.valid ? '#71906a8c' : '#d57b658c'} stroke={planDrag.valid ? '#496347' : '#a8543f'} strokeWidth=".06" strokeDasharray=".18 .12" pointerEvents="none" />; })()}
+            {shown.walls.map(w => <line key={wallKey(w)} x1={w.x} y1={w.z} x2={w.x + (w.axis === 'h' ? 1 : 0)} y2={w.z + (w.axis === 'v' ? 1 : 0)} stroke={w.kind === 'door' ? '#bb916c' : w.kind === 'window' ? '#7caaa7' : '#655f4f'} strokeWidth={w.kind === 'wall' ? .12 : .07} strokeDasharray={w.kind === 'door' ? '.2 .2' : undefined} pointerEvents="none" />)}
             {cursor && <rect x={cursor.x} y={cursor.z} width="1" height="1" fill="#6d87674a" pointerEvents="none" />}
           </svg>}
           <div className="view-switch"><button className={!top && !fallback ? 'active' : ''} onClick={() => { if (fallback) setFallback(false); setTop(false); }}><Box size={14} />3D view</button><button className={top || fallback ? 'active' : ''} onClick={() => setTop(true)}><Grid2X2 size={14} />Floor plan</button></div>
           <div className="plot-label"><span />20 × 20 m plot</div>
-          {panel && <aside className="room-inspector" aria-label="Room details"><div className="inspector-eyebrow">{item ? 'SELECTED PIECE' : 'A PLACE FOR EVERYDAY'}<button className="studio-icon" aria-label="Close details" onClick={() => setPanel(false)}><X size={13} /></button></div>{item ? <>
+          {preview && <div className="version-banner" role="status"><span>Previewing <strong>{preview.name}</strong> · {versionLabel(preview.savedAt)}</span><div><button className="studio-button" disabled={viewOnly} onClick={() => restoreVersion(preview)}><RotateCcw size={14} />Restore this version</button><button className="studio-button secondary" onClick={() => setPreviewId('')}>Back to my home</button></div></div>}
+          {panel && !preview && <aside className="room-inspector" aria-label="Room details"><div className="inspector-eyebrow">{item ? 'SELECTED PIECE' : 'A PLACE FOR EVERYDAY'}<button className="studio-icon" aria-label="Close details" onClick={() => setPanel(false)}><X size={13} /></button></div>{item ? <>
             <h2>{catalog[item.kind].name}</h2><p>{footprint(item).w} × {footprint(item).d} m · {item.rotation}°</p>
             {mode === 'build' && <><label className="item-color">Finish<input type="color" aria-label="Furniture color" value={item.color} onChange={e => commit({ ...plan, furniture: plan.furniture.map(f => f.id === item.id ? { ...f, color: e.target.value } : f) })} /></label><div className="item-actions"><button onClick={() => { setKind(item.kind); setRotation(item.rotation); setMoving(item.id); setTool('furniture'); }}><Expand size={15} />Move</button><button onClick={rotate}><RotateCw size={15} />Rotate</button><button onClick={removeItem}><Trash2 size={15} />Remove</button></div></>}
           </> : <>
@@ -271,9 +378,14 @@ export default function Studio() {
         <details className="keyboard-placement"><summary>Precise placement & keyboard controls</summary><div><label>Column<input type="number" min="0" max={SIZE - 1} value={keyboardX} onChange={e => setKeyboardX(Math.max(0, Math.min(SIZE - 1, Number(e.target.value) || 0)))} /></label><label>Row<input type="number" min="0" max={SIZE - 1} value={keyboardZ} onChange={e => setKeyboardZ(Math.max(0, Math.min(SIZE - 1, Number(e.target.value) || 0)))} /></label><label>Edge<select value={edgeAxis} onChange={e => setEdgeAxis(e.target.value as 'h' | 'v')}><option value="h">Top</option><option value="v">Left</option></select></label><button className="studio-button secondary" disabled={mode !== 'build' || tool === 'orbit'} onClick={() => callbacks.current.hit(keyboardHit, false)}>{tool === 'select' ? 'Select tile' : 'Apply tool'}</button><button className="studio-button secondary" onClick={() => setFallback(!fallback)}>{fallback ? 'Try 3D' : 'Use 2D plan'}</button></div><button className="inspector-text-button" onClick={() => setHelp(true)}>How to build</button><small>Choose a tool or furniture piece, then apply it at these coordinates. R rotates; Ctrl/Cmd+Z undoes.</small></details>
       </section>
     </div>
-    <footer className="studio-bottom"><span className="save-state" role="status"><span className={saved.startsWith('Saved') ? 'saved' : ''} />{saved}</span><span className="local-note">{household ? household.canEdit ? 'Shared with your household · save to update everyone' : 'Your household’s home · only parents can edit' : 'Your private sketchbook · layouts stay on this browser'}</span><div><button onClick={exportPlan}><ArrowDownToLine size={14} />Export</button><button onClick={() => importInput.current?.click()}><ArrowUpFromLine size={14} />Import</button><button onClick={() => { if (scene.current) download(scene.current.snapshot(), 'our-little-home.png'); else setNotice('Switch to the 3D view to save a picture.'); }}><SquareDashed size={14} />Snapshot</button></div></footer>
+    <footer className="studio-bottom"><span className="save-state" role="status"><span className={saved.startsWith('Saved') ? 'saved' : ''} />{saved}</span><span className="local-note">{household ? household.canEdit ? 'Shared with your household · save to update everyone' : 'Your household’s home · only parents can edit' : 'Your private sketchbook · layouts stay on this browser'}</span><div><button onClick={() => setVersionsOpen(true)}><Layers3 size={14} />Versions{versions.length ? ` (${versions.length})` : ''}</button><button onClick={exportPlan}><ArrowDownToLine size={14} />Export</button><button onClick={() => importInput.current?.click()}><ArrowUpFromLine size={14} />Import</button><button onClick={() => { if (scene.current) download(scene.current.snapshot(), 'our-little-home.png'); else setNotice('Switch to the 3D view to save a picture.'); }}><SquareDashed size={14} />Snapshot</button></div></footer>
     <input ref={importInput} type="file" accept=".json,application/json" hidden aria-label="Import layout file" onChange={importPlan} />
     {notice && <div className="studio-toast" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice('')}><X size={15} /></button></div>}
-    <dialog ref={modalRef} className="studio-dialog" onCancel={() => { setNewDialog(false); setHelp(false); }} onClick={e => { if (e.target === e.currentTarget) { setNewDialog(false); setHelp(false); } }}><button className="dialog-close studio-icon" aria-label="Close dialog" onClick={() => { setNewDialog(false); setHelp(false); }}><X size={18} /></button>{newDialog ? <><span className="dialog-symbol"><House size={28} /></span><h2>A fresh beginning.</h2><p>Start with a cozy little home or a blank canvas. Export your current layout to keep a separate copy. You can undo this change.</p><button className="new-option" onClick={() => reset(false)}><House size={24} /><span><strong>A little starter home</strong><small>Four rooms, a few favorite pieces. Make it yours.</small></span><ChevronRight size={18} /></button><button className="new-option" onClick={() => reset(true)}><Grid2X2 size={24} /><span><strong>An empty plot</strong><small>20 × 20 tiles and all the possibilities.</small></span><ChevronRight size={18} /></button><button className="inspector-text-button" onClick={exportPlan}>Export current home first</button></> : <><span className="dialog-symbol"><Sparkles size={28} /></span><h2>Make a little space.</h2><p>Choose Floors and paint tiles. Each tile is one square meter. Choose Walls, Doors or Windows and place them along tile edges.</p><p>Pick a furniture piece, point to a floor and click to place. Press R to rotate it. Select a placed piece to move, recolor or remove it.</p><p>Right-drag to orbit. Scroll to zoom. On touchscreens, tap to place, use two fingers to zoom/pan, and choose Camera mode to orbit with one finger.</p><p>Changes save in this browser. Export/import transfers layouts between devices. This studio preview is separate from household accounts and chores.</p><button className="studio-button" onClick={() => setHelp(false)}>Let’s make it home <ArrowLeft size={15} style={{ transform: 'rotate(180deg)' }} /></button></>}</dialog>
+    <dialog ref={modalRef} className="studio-dialog" onCancel={closeDialogs} onClick={e => { if (e.target === e.currentTarget) closeDialogs(); }}><button className="dialog-close studio-icon" aria-label="Close dialog" onClick={closeDialogs}><X size={18} /></button>{versionsOpen ? <><span className="dialog-symbol"><Layers3 size={28} /></span><h2>Layout versions</h2>
+      <p>Keep a copy of this layout before trying something new. Versions stay in this browser, up to {MAX_VERSIONS}. Restoring one can be undone.</p>
+      <form className="version-save" onSubmit={e => { e.preventDefault(); saveVersion(); }}><input aria-label="Version name" maxLength={60} placeholder="Name this version (optional)" value={versionName} onChange={e => setVersionName(e.target.value)} /><button className="studio-button" type="submit" disabled={versionsBlocked}><Save size={15} />Save version</button></form>
+      {versionsBlocked && <small className="version-warning">Saved versions in this browser could not be read, so they were left untouched.</small>}
+      {versions.length ? <ul className="version-list">{versions.map(v => <li key={v.id} className={v.id === previewId ? 'active' : ''}><PlanThumb plan={v.plan} /><div><strong>{v.name}</strong><small>{versionLabel(v.savedAt)} · {v.plan.furniture.length} pieces{sameLayout(v.plan, plan) ? ' · current layout' : ''}</small><span className="version-actions"><button onClick={() => { setPreviewId(v.id); closeDialogs(); }}>Preview</button><button disabled={viewOnly} onClick={() => restoreVersion(v)}>Restore</button>{confirmDelete === v.id ? <button className="danger" onClick={() => deleteVersion(v)}>Confirm delete</button> : <button onClick={() => setConfirmDelete(v.id)}>Delete</button>}</span></div></li>)}</ul> : <p className="version-empty">No saved versions yet.</p>}
+    </> : newDialog ? <><span className="dialog-symbol"><House size={28} /></span><h2>A fresh beginning.</h2><p>Start with a cozy little home or a blank canvas. Export your current layout to keep a separate copy. You can undo this change.</p><button className="new-option" onClick={() => reset(false)}><House size={24} /><span><strong>A little starter home</strong><small>Four rooms, a few favorite pieces. Make it yours.</small></span><ChevronRight size={18} /></button><button className="new-option" onClick={() => reset(true)}><Grid2X2 size={24} /><span><strong>An empty plot</strong><small>20 × 20 tiles and all the possibilities.</small></span><ChevronRight size={18} /></button><button className="inspector-text-button" onClick={exportPlan}>Export current home first</button></> : <><span className="dialog-symbol"><Sparkles size={28} /></span><h2>Make a little space.</h2><p>Choose Floors and paint tiles. Each tile is one square meter. Choose Walls, Doors or Windows and place them along tile edges.</p><p>Pick a furniture piece, point to a floor and click to place. Press R to rotate it. With Select, drag a placed piece to move it: it snaps to the grid and stays put if something is in the way. Select a piece to rotate, recolor or remove it, or nudge it one tile with the arrow keys.</p><p>Right-drag to orbit. Scroll to zoom. On touchscreens, tap to place, drag a piece with one finger, use two fingers to zoom/pan, and choose Camera mode to orbit with one finger.</p><p>Changes save in this browser. Use Versions to keep named copies you can preview and restore. Export/import transfers layouts between devices. This studio preview is separate from household accounts and chores.</p><button className="studio-button" onClick={() => setHelp(false)}>Let’s make it home <ArrowLeft size={15} style={{ transform: 'rotate(180deg)' }} /></button></>}</dialog>
   </main>;
 }
