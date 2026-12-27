@@ -1,0 +1,42 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Tests, typecheck and builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # The test scripts use node --test-isolation, which needs Node 23.6 or later.
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install
+        run: npm run install:ci
+      - name: Household integration tests
+        run: npm test
+      - name: Home Studio tests
+        run: npm run test:builder
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build Home Studio (Vercel)
+        run: npm run build:builder
+      - name: Build household app (Cloudflare)
+        run: npm run build

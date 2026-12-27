@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Armchair, ArrowDownToLine, ArrowLeft, ArrowUpFromLine, BedDouble, Box, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Columns3, CookingPot, DoorOpen, Eraser, Expand, Grid2X2, Hand, House, Layers3, Leaf, Minus, MousePointer2, Plus, Redo2, RotateCcw, RotateCw, Save, Settings2, Sofa, Sparkles, Square, SquareDashed, Table2, Trash2, Undo2, X } from 'lucide-react';
 import { SIZE, STORAGE_KEY, catalog, edgeAt, edgeOnFloor, emptyPlan, footprint, placementError, starterPlan, surfaces, tileKey, validatePlan, wallKey, type Furnishing, type Hit, type Kind, type Plan, type Wall } from './model';
 import type { HomeScene } from './scene';
+import { connectHousehold, saveHouseholdLayout, type StudioBackend } from './household';
+import RoomRoutines from './RoomRoutines';
 import './studio.css';
 
 type Tool = 'select' | 'orbit' | 'floor' | 'room' | 'wall' | 'door' | 'window' | 'furniture' | 'erase-floor' | 'erase-wall';
@@ -42,6 +44,11 @@ export default function Studio() {
   const [keyboardX, setKeyboardX] = useState(4), [keyboardZ, setKeyboardZ] = useState(5);
   const [edgeAxis, setEdgeAxis] = useState<'h' | 'v'>('h');
   const [storageBlocked, setStorageBlocked] = useState(false);
+  // Inside the household app Studio saves to the household; elsewhere it stays browser-local.
+  const [backend, setBackend] = useState<StudioBackend>({ kind: 'local' });
+  const householdVersion = useRef(0);
+  const household = backend.kind === 'household' ? backend : null;
+  const viewOnly = !!household && !household.canEdit;
   const sceneHost = useRef<HTMLDivElement>(null);
   const scene = useRef<HomeScene | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
@@ -67,19 +74,52 @@ export default function Studio() {
     try { validatePlan(p); const value = JSON.stringify(p); localStorage.setItem(STORAGE_KEY, value); savedPlan.current = value; setSaved('Saved in this browser'); setStorageBlocked(false); return true; }
     catch { setSaved('Couldn’t save on this device'); setNotice('Browser storage is unavailable or full. Export your layout to keep a copy.'); return false; }
   }
-  useEffect(() => {
+  function loadPlan(p: Plan) { const h = { past: [], present: p, future: [] }; current.current = h; setHistory(h); setRoomId(p.rooms[0].id); savedPlan.current = JSON.stringify(p); }
+  function loadLocal() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) { const p = validatePlan(JSON.parse(raw)); const h = { past: [], present: p, future: [] }; current.current = h; setHistory(h); setRoomId(p.rooms[0].id); savedPlan.current = JSON.stringify(p); }
+      if (raw) loadPlan(validatePlan(JSON.parse(raw)));
       setSaved(raw ? 'Saved in this browser' : 'Sample home · make it yours');
     } catch { setStorageBlocked(true); setSaved('Saved layout could not be loaded'); setNotice('Your stored layout was left untouched. Import a backup or start a new home to continue saving.'); }
-    setReady(true);
+  }
+  async function refreshHousehold() { const next = await connectHousehold(); if (next.kind === 'household') setBackend(next); }
+  async function saveHome() {
+    if (!household) { if (save()) setNotice('Saved on this browser. Export a copy to use it on another device.'); return; }
+    const p = current.current.present; setSaved('Saving to your household…');
+    const result = await saveHouseholdLayout(p, householdVersion.current);
+    if (result.ok) {
+      householdVersion.current = result.version; savedPlan.current = JSON.stringify(p); setSaved('Saved to your household');
+      setNotice(result.clearedRoomLinks ? `Saved. ${result.clearedRoomLinks === 1 ? 'One routine was' : `${result.clearedRoomLinks} routines were`} linked to a room that is no longer in this home, so ${result.clearedRoomLinks === 1 ? 'its link was' : 'their links were'} cleared.` : 'Saved to your household. Everyone at home can see it.');
+      refreshHousehold();
+    } else {
+      setSaved(result.conflict ? 'Changed on another device' : 'Not saved');
+      setNotice(result.conflict ? 'This home was saved on another device. Export your work, then reload to see the newest layout.' : result.message);
+    }
+  }
+  useEffect(() => {
+    let cancelled = false;
+    connectHousehold().then(found => {
+      if (cancelled) return;
+      if (found.kind === 'household') {
+        setBackend(found); householdVersion.current = found.version;
+        const p = found.plan || found.migrated?.plan;
+        if (p) loadPlan(p);
+        setSaved(found.plan ? 'Saved in your household' : found.migrated ? 'Converted from your saved rooms · not saved yet' : found.canEdit ? 'Sample home · save to share it' : 'Sample home');
+        if (found.migrated?.notes.length) setNotice(found.migrated.notes.join(' '));
+        if (!found.canEdit) setMode('explore');
+      } else {
+        if (found.kind === 'signed-out') setNotice('Sign in to Digital Home to save this home for your household. Until then it saves in this browser.');
+        loadLocal();
+      }
+      setReady(true);
+    });
+    return () => { cancelled = true; };
   }, []);
   useEffect(() => {
-    if (!ready || storageBlocked) return;
+    if (!ready || storageBlocked || household) return;
     const timeout = setTimeout(() => save(plan), 900);
     return () => clearTimeout(timeout);
-  }, [plan, ready, storageBlocked]);
+  }, [plan, ready, storageBlocked, backend.kind]);
   useEffect(() => {
     const beforeUnload = (e: BeforeUnloadEvent) => { if (ready && JSON.stringify(current.current.present) !== savedPlan.current) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', beforeUnload);
@@ -109,7 +149,7 @@ export default function Studio() {
     const keys = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest('input,select,textarea,dialog') || newDialog || help) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (!storageBlocked) save(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (!viewOnly && (household || !storageBlocked)) saveHome(); }
       if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && mode === 'build') rotate();
       if (e.key === 'Escape') { chooseTool('select'); setSelected(''); }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selected && mode === 'build') { e.preventDefault(); removeItem(); }
@@ -182,14 +222,14 @@ export default function Studio() {
   return <main className="studio">
     <header className="studio-header">
       <a className="studio-brand" href="/" aria-label="Digital Home studio"><span className="brand-mark"><House size={22} strokeWidth={1.7} /></span><span>digital home<small>A LITTLE SPACE TO MAKE YOURS</small></span></a>
-      <nav className="studio-mode" aria-label="Studio mode"><button className={mode === 'build' ? 'active' : ''} onClick={() => setMode('build')}><Box size={15} />Build mode</button><button className={mode === 'explore' ? 'active' : ''} onClick={() => { setMode('explore'); setMoving(''); }}><House size={15} />Explore</button></nav>
-      <div className="header-actions"><button className="studio-icon help-button" aria-label="How to build" onClick={() => setHelp(true)}><CircleHelp size={19} /></button><button className="studio-button save-button" aria-label="Save home" disabled={!ready || storageBlocked} onClick={() => save() && setNotice('Saved on this browser. Export a copy to use it on another device.')}><Save size={16} /><span>Save home</span></button><span className="studio-avatar" aria-label="Your personal studio">R</span></div>
+      <nav className="studio-mode" aria-label="Studio mode"><button className={mode === 'build' ? 'active' : ''} disabled={viewOnly} title={viewOnly ? 'Only parents can edit the household home' : undefined} onClick={() => setMode('build')}><Box size={15} />Build mode</button><button className={mode === 'explore' ? 'active' : ''} onClick={() => { setMode('explore'); setMoving(''); }}><House size={15} />Explore</button></nav>
+      <div className="header-actions"><button className="studio-icon help-button" aria-label="How to build" onClick={() => setHelp(true)}><CircleHelp size={19} /></button><button className="studio-button save-button" aria-label="Save home" disabled={!ready || viewOnly || (storageBlocked && !household)} onClick={saveHome}><Save size={16} /><span>Save home</span></button><span className="studio-avatar" aria-label="Your personal studio">R</span></div>
     </header>
     <div className="studio-titlebar"><div><div className="studio-eyebrow"><span />YOUR HOME STUDIO</div><h1>Your home, your way<span>.</span></h1><p>A little imagination. A place that feels like you.</p></div><button className="new-home studio-button secondary" onClick={() => setNewDialog(true)}><Plus size={16} />New home</button></div>
     <div className="studio-workspace">
       <aside className={`studio-catalog ${mode === 'explore' ? 'exploring' : ''}`} aria-label="Building catalog">
         <div className="catalog-heading"><h2>Make yourself at home</h2><Sparkles size={17} /></div>
-        {mode === 'explore' ? <div className="explore-note"><House size={32} /><h3>Room to breathe.</h3><p>Take a look around. Drag the house to rotate, or select a room to see its details.</p><button className="studio-button secondary" onClick={() => setMode('build')}>Back to building</button></div> : <>
+        {mode === 'explore' ? <div className="explore-note"><House size={32} /><h3>Room to breathe.</h3><p>Take a look around. Drag the house to rotate, or select a room to see its details.</p>{!viewOnly && <button className="studio-button secondary" onClick={() => setMode('build')}>Back to building</button>}</div> : <>
           <span className="catalog-label">THE FOUNDATIONS</span>
           <div className="build-tools">{tools.map(({ id, label, icon: Icon }) => <button key={id} aria-pressed={tool === id || id === 'erase-floor' && tool === 'erase-wall'} className={tool === id || id === 'erase-floor' && tool === 'erase-wall' ? 'active' : ''} onClick={() => chooseTool(id)}><Icon size={21} strokeWidth={1.5} /><span>{label}</span></button>)}</div>
           {['floor', 'room'].includes(tool) && <div className="material-section"><label className="catalog-label" htmlFor="paint-room">PAINT INTO ROOM</label><select id="paint-room" value={room.id} onChange={e => setRoomId(e.target.value)}>{plan.rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select><span className="catalog-label">FLOOR FINISH</span><div className="surface-swatches">{surfaces.map(s => <button key={s.id} title={s.label} aria-label={s.label} aria-pressed={surface === s.id} style={{ background: s.color }} className={surface === s.id ? 'active' : ''} onClick={() => setSurface(s.id)}>{surface === s.id && <Check size={17} />}</button>)}</div><small>{surfaces.find(s => s.id === surface)?.label} · one tile = 1 m²</small></div>}
@@ -221,6 +261,7 @@ export default function Studio() {
           </> : <>
             <select className="room-select" aria-label="Selected room" value={room.id} onChange={e => setRoomId(e.target.value)}>{plan.rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select><p>{plan.tiles.filter(t => t.room === room.id).length} m² <span>·</span> Ground floor</p>
             {mode === 'build' && <details><summary>Room settings</summary><label>Room name<input maxLength={60} value={room.name} onChange={e => { if (e.target.value.trim()) commit({ ...plan, rooms: plan.rooms.map(r => r.id === room.id ? { ...r, name: e.target.value } : r) }); }} /></label><button className="inspector-text-button" onClick={() => chooseTool('room')}>Paint tiles into this room</button><button className="inspector-text-button" disabled={plan.rooms.length >= 30} onClick={() => { const id = crypto.randomUUID(); commit({ ...plan, rooms: [...plan.rooms, { id, name: `Room ${plan.rooms.length + 1}` }] }); setRoomId(id); chooseTool('room'); }}>+ Add a room</button></details>}
+            {household && <RoomRoutines home={household} roomId={room.id} onChanged={refreshHousehold} onNotice={setNotice} />}
             <div className="inspector-note"><Leaf size={15} /><span>A little room to make<br />good things happen.</span></div>
           </>}</aside>}
           <div className="scene-bottom"><div className="camera-tools"><button className={`studio-icon ${tool === 'orbit' ? 'active' : ''}`} aria-label="Camera mode" aria-pressed={tool === 'orbit'} onClick={() => chooseTool(tool === 'orbit' ? 'select' : 'orbit')}><Hand size={17} /></button><span /><button className="studio-icon" aria-label="Rotate view left" onClick={() => scene.current?.orbit(Math.PI / 6)}><RotateCcw size={17} /></button><button className="studio-icon" aria-label="Rotate view right" onClick={() => scene.current?.orbit(-Math.PI / 6)}><RotateCw size={17} /></button><span /><button className="studio-icon" aria-label="Zoom out" onClick={() => scene.current?.zoom(.85)}><Minus size={17} /></button><button className="studio-icon" aria-label="Zoom in" onClick={() => scene.current?.zoom(1.18)}><Plus size={17} /></button><button className="studio-icon" aria-label="Reset camera" onClick={() => scene.current?.reset()}><Expand size={16} /></button></div><button className="studio-button secondary wall-toggle" aria-label="Cutaway walls" aria-pressed={cutaway} onClick={() => setCutaway(!cutaway)}><Layers3 size={15} /><span>{cutaway ? 'Cutaway walls' : 'Full walls'}</span><span className={`tiny-switch ${cutaway ? 'on' : ''}`} /></button></div>
@@ -229,7 +270,7 @@ export default function Studio() {
         <details className="keyboard-placement"><summary>Precise placement & keyboard controls</summary><div><label>Column<input type="number" min="0" max={SIZE - 1} value={keyboardX} onChange={e => setKeyboardX(Math.max(0, Math.min(SIZE - 1, Number(e.target.value) || 0)))} /></label><label>Row<input type="number" min="0" max={SIZE - 1} value={keyboardZ} onChange={e => setKeyboardZ(Math.max(0, Math.min(SIZE - 1, Number(e.target.value) || 0)))} /></label><label>Edge<select value={edgeAxis} onChange={e => setEdgeAxis(e.target.value as 'h' | 'v')}><option value="h">Top</option><option value="v">Left</option></select></label><button className="studio-button secondary" disabled={mode !== 'build' || tool === 'orbit'} onClick={() => callbacks.current.hit(keyboardHit, false)}>{tool === 'select' ? 'Select tile' : 'Apply tool'}</button><button className="studio-button secondary" onClick={() => setFallback(!fallback)}>{fallback ? 'Try 3D' : 'Use 2D plan'}</button></div><button className="inspector-text-button" onClick={() => setHelp(true)}>How to build</button><small>Choose a tool or furniture piece, then apply it at these coordinates. R rotates; Ctrl/Cmd+Z undoes.</small></details>
       </section>
     </div>
-    <footer className="studio-bottom"><span className="save-state" role="status"><span className={saved.startsWith('Saved') ? 'saved' : ''} />{saved}</span><span className="local-note">Your private sketchbook · layouts stay on this browser</span><div><button onClick={exportPlan}><ArrowDownToLine size={14} />Export</button><button onClick={() => importInput.current?.click()}><ArrowUpFromLine size={14} />Import</button><button onClick={() => { if (scene.current) download(scene.current.snapshot(), 'our-little-home.png'); else setNotice('Switch to the 3D view to save a picture.'); }}><SquareDashed size={14} />Snapshot</button></div></footer>
+    <footer className="studio-bottom"><span className="save-state" role="status"><span className={saved.startsWith('Saved') ? 'saved' : ''} />{saved}</span><span className="local-note">{household ? household.canEdit ? 'Shared with your household · save to update everyone' : 'Your household’s home · only parents can edit' : 'Your private sketchbook · layouts stay on this browser'}</span><div><button onClick={exportPlan}><ArrowDownToLine size={14} />Export</button><button onClick={() => importInput.current?.click()}><ArrowUpFromLine size={14} />Import</button><button onClick={() => { if (scene.current) download(scene.current.snapshot(), 'our-little-home.png'); else setNotice('Switch to the 3D view to save a picture.'); }}><SquareDashed size={14} />Snapshot</button></div></footer>
     <input ref={importInput} type="file" accept=".json,application/json" hidden aria-label="Import layout file" onChange={importPlan} />
     {notice && <div className="studio-toast" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice('')}><X size={15} /></button></div>}
     <dialog ref={modalRef} className="studio-dialog" onCancel={() => { setNewDialog(false); setHelp(false); }} onClick={e => { if (e.target === e.currentTarget) { setNewDialog(false); setHelp(false); } }}><button className="dialog-close studio-icon" aria-label="Close dialog" onClick={() => { setNewDialog(false); setHelp(false); }}><X size={18} /></button>{newDialog ? <><span className="dialog-symbol"><House size={28} /></span><h2>A fresh beginning.</h2><p>Start with a cozy little home or a blank canvas. Export your current layout to keep a separate copy. You can undo this change.</p><button className="new-option" onClick={() => reset(false)}><House size={24} /><span><strong>A little starter home</strong><small>Four rooms, a few favorite pieces. Make it yours.</small></span><ChevronRight size={18} /></button><button className="new-option" onClick={() => reset(true)}><Grid2X2 size={24} /><span><strong>An empty plot</strong><small>20 × 20 tiles and all the possibilities.</small></span><ChevronRight size={18} /></button><button className="inspector-text-button" onClick={exportPlan}>Export current home first</button></> : <><span className="dialog-symbol"><Sparkles size={28} /></span><h2>Make a little space.</h2><p>Choose Floors and paint tiles. Each tile is one square meter. Choose Walls, Doors or Windows and place them along tile edges.</p><p>Pick a furniture piece, point to a floor and click to place. Press R to rotate it. Select a placed piece to move, recolor or remove it.</p><p>Right-drag to orbit. Scroll to zoom. On touchscreens, tap to place, use two fingers to zoom/pan, and choose Camera mode to orbit with one finger.</p><p>Changes save in this browser. Export/import transfers layouts between devices. This studio preview is separate from household accounts and chores.</p><button className="studio-button" onClick={() => setHelp(false)}>Let’s make it home <ArrowLeft size={15} style={{ transform: 'rotate(180deg)' }} /></button></>}</dialog>

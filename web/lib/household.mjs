@@ -1,5 +1,7 @@
 import { GoogleError, googleConfigured, startGoogle, finishGoogle, redirect, googleCookie, saveGoogleSetup, googleSetupProfile, clearGoogleSetup } from './google.mjs';
 import { validateHomePlan } from './home-plan.mjs';
+// The grid Studio schema is shared with the editor so both sides enforce one geometry contract.
+import { validatePlan as validateStudioPlan } from '../builder/model.ts';
 const DAY = 86400000;
 const encoder = new TextEncoder();
 export class AppError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
@@ -31,6 +33,14 @@ const email = value => { const v = loginName(value); fail(/^[^\s@]+@[^\s@]+\.[^\
 const owner = (s, user) => { fail(user?.role === 'parent' && s.members.some(m => m.id === user.id), 'Parent authentication required.', 403); };
 const member = (s, memberId) => { const m = s.members.find(m => m.id === memberId); fail(m, 'Member not found.', 404); return m; };
 const audit = (s, user, message) => { s.activity.unshift({ id: id(), actor: user?.name || 'Household', message, at: new Date().toISOString() }); s.activity = s.activity.slice(0, 500); };
+// Once a Studio grid layout is saved it becomes the household layout; until then the original
+// rectangular-room layout stays active. The rectangular layout is never deleted by Studio saves.
+export const activeRooms = s => (s.studioPlan || s.homePlan)?.rooms || [];
+const clearMissingRoomLinks = s => {
+  const ids = new Set(activeRooms(s).map(r => r.id)); let cleared = 0;
+  s.chores.forEach(c => { if (c.roomId && !ids.has(c.roomId)) { c.roomId = null; cleared++; } });
+  return cleared;
+};
 const cookieValue = (request, name) => request.headers.get('cookie')?.split(';').map(v => v.trim()).find(v => v.startsWith(name + '='))?.slice(name.length + 1);
 const cookie = (request, name, value, seconds) => `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${seconds}${new URL(request.url).protocol === 'https:' ? '; Secure' : ''}`;
 export const starterRecipes = [
@@ -236,11 +246,22 @@ export async function handle(request, db, env = {}, transport = fetch) {
           let plan;
           try { plan = validateHomePlan(b.plan); } catch (error) { throw new AppError(error.message); }
           s.homePlan = plan;
-          const roomIds = new Set(plan.rooms.map(r => r.id));
-          s.chores.forEach(c => { if (c.roomId && !roomIds.has(c.roomId)) c.roomId = null; });
+          clearMissingRoomLinks(s);
           s.homePlanVersion = (s.homePlanVersion || 0) + 1;
           audit(s, user, 'updated the 3D home layout');
           extra.homePlanVersion = s.homePlanVersion;
+          break;
+        }
+        case 'studio/save': {
+          owner(s, user);
+          fail(Number.isInteger(b.version) && b.version === (s.studioPlanVersion || 0), 'This home changed on another device. Reload the saved layout before saving.', 409);
+          let plan;
+          try { plan = validateStudioPlan(b.plan); } catch (error) { throw new AppError(error.message); }
+          s.studioPlan = plan;
+          extra.clearedRoomLinks = clearMissingRoomLinks(s);
+          s.studioPlanVersion = (s.studioPlanVersion || 0) + 1;
+          audit(s, user, 'saved the Home Studio layout');
+          extra.studioPlanVersion = s.studioPlanVersion;
           break;
         }
         case 'inventory/save': {
@@ -269,7 +290,7 @@ export async function handle(request, db, env = {}, transport = fetch) {
           owner(s, user);
           const chore = s.chores.find(c => c.id === b.id && !c.archived);
           fail(chore, 'Routine not found.', 404);
-          fail(!b.roomId || s.homePlan?.rooms.some(r => r.id === b.roomId), 'Choose a saved room.');
+          fail(!b.roomId || activeRooms(s).some(r => r.id === b.roomId), 'Choose a saved room.');
           chore.roomId = b.roomId || null;
           audit(s, user, `updated the room for ${chore.title}`);
           break;
@@ -303,7 +324,7 @@ export async function handle(request, db, env = {}, transport = fetch) {
         }
         case 'chores/add': {
           owner(s, user); fail(s.chores.length < 300, 'Archive existing chores before adding more.');
-          fail(!b.roomId || s.homePlan?.rooms.some(r => r.id === b.roomId), 'Choose a saved room.');
+          fail(!b.roomId || activeRooms(s).some(r => r.id === b.roomId), 'Choose a saved room.');
           fail(['once', 'daily', 'weekly'].includes(b.repeat), 'Choose a schedule.');
           fail(Array.isArray(b.assignees) && b.assignees.length > 0 && new Set(b.assignees).size === b.assignees.length, 'Choose assignees in rotation order.'); b.assignees.forEach(mid => member(s, mid));
           const startDate = date(b.date); fail(startDate >= addDays(today(), -31) && startDate <= addDays(today(), 365), 'Start within the past month or next year.');

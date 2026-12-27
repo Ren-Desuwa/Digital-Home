@@ -12,7 +12,8 @@ The timeline is milestone-based. Dates, launch priorities and the first public-r
 
 - The original website includes parent/child accounts, shared-screen pairing and PIN switching, home/away status, chores and rotations, completion review/history, meals, saved recipe links, groceries, optional points/rewards, and responsive layouts.
 - Website and backend were deployed to Cloudflare Workers with D1. Google OAuth integration was implemented and deployed; production credentials and the real Google consent/login round-trip must be rechecked before calling Google login verified.
-- A new standalone Home Studio in `web/builder/` implements the grid prototype with Three.js: floor painting, tile-edge walls, doors/windows, furniture placement/moving/rotation/colors, collision checks, room naming, undo/redo, browser autosave, export/import, snapshots and a 2D fallback. It is packaged for Vercel independently of the household backend. Grid layouts do not yet synchronize with household storage or chores.
+- A new standalone Home Studio in `web/builder/` implements the grid prototype with Three.js: floor painting, tile-edge walls, doors/windows, furniture placement/moving/rotation/colors, collision checks, room naming, undo/redo, browser autosave, export/import, snapshots and a 2D fallback. It is packaged for Vercel independently of the household backend.
+- Branch `studio-household-sync` (December 2026, not merged or deployed): inside the household app, Studio grid layouts save to the household aggregate (`studioPlan` + `studioPlanVersion`) with parent-only edits, member/paired-screen viewing and stale-save rejection. Existing rectangular layouts stay stored and editable; Studio opens a tested conversion of them that keeps room ids so chore links carry over. Once saved, the Studio layout is the active layout for chore room links, and Studio's room panel links/unlinks routines. The static Vercel Studio still saves only in the browser.
 - Earlier local code includes device inventory, a single-floor room/furniture editor, an SVG-based interactive 3D projection, saved layouts, and room-linked chore dashboards. These additions have not been deployed or browser-tested. They are a starter, not the complete planned builder.
 - The current application remains single-household and stores operational data as one household aggregate. Public registration, multi-household isolation, chat and the proposed stack migration are not implemented.
 - The most recent recorded local checks passed 27 integration tests, TypeScript checking and the production build. Interactive/touch QA and a real family trial remain open. See `VERIFICATION.md` for evidence and limits.
@@ -32,7 +33,7 @@ Proposed first prototype from that discussion: one floor, paintable floor tiles,
 
 These prototype details remain proposals beyond the confirmed preferences above. A cozy dollhouse style and a starter home with an empty-plot option were suggested; the starting layout was not decided. Roofs, windows and multiple floors remain later expansion candidates.
 
-The grid interaction is now implemented in the separate Home Studio prototype. Next builder work: review the prototype on actual devices, then design versioned household persistence and chore integration for grid layouts without losing existing rectangular-room layouts. Direct furniture dragging, connected household storage, and layout version history remain open.
+The grid interaction is now implemented in the separate Home Studio prototype. Versioned household persistence and chore integration for grid layouts are implemented on branch `studio-household-sync` without removing rectangular-room layouts (see `VERIFICATION.md` for what was and wasn't tested). Still open: review on actual devices and in a real browser against the household app, deciding whether to retire the original rectangular editor, showing the Studio layout in the household's own 3D dashboard (it still draws the rectangular layout), direct furniture dragging and layout version history.
 
 Publication status is tracked in `VERIFICATION.md`. The standalone Studio is intended for Vercel, while the household app retains its Cloudflare/D1 deployment.
 
@@ -46,7 +47,7 @@ The architecture must support household-scoped membership and authorization, sep
 
 | Milestone | Features to add | Completion goal |
 | --- | --- | --- |
-| 1. Project foundation | Git repository, staging environment, automated checks, architecture decisions, small 3D prototype | Changes are versioned and the core builder interaction is proven. The local starter partially addresses the prototype; browser/device validation remains open. |
+| 1. Project foundation | Git repository, staging environment, automated checks, architecture decisions, small 3D prototype | Changes are versioned and the core builder interaction is proven. The local starter partially addresses the prototype; browser/device validation remains open. A GitHub Actions workflow now runs tests, typecheck and both builds; a staging environment does not exist. |
 | 2. Public-platform accounts | Public registration, household creation, invitations, household switching, membership permissions | Independent households can use the platform without accessing each other's records. |
 | 3. Household migration | Migrate chores, meals, groceries, rewards, accounts and existing records into the chosen architecture | Current workflows pass regression checks and household data is preserved through a tested transition. |
 | 4. Household chat | Persistent messages, unread counts, typing indicators, attachments, notification preferences | Authorized household members can communicate reliably across devices, refreshes and reconnects. |
@@ -89,6 +90,8 @@ The checklists below preserve the local starter work and remaining validation ta
 - [x] Add an interactive 3D projection with rotation, zoom, cutaway walls and a top view.
 - [x] Save layouts in household storage with parent-only edits, member/paired-screen viewing, validation and stale-edit protection.
 - [x] Start the 3D household dashboard: link chore routines to rooms, show due/pending counts and assignments by room, display the household's manual home/away roster.
+- [x] Save Home Studio grid layouts in household storage (parent-only, versioned, stale saves rejected), convert existing rectangular layouts with room ids kept, and link routines to Studio rooms. On a branch; not browser-tested or deployed.
+- [ ] Show the saved Studio layout in the household's 3D dashboard instead of the rectangular layout, or decide to keep both views.
 - [ ] Browser and touch QA for inventory and builder. Browser automation was unavailable during this implementation; tests and builds are not a substitute for this check.
 - [ ] Deploy the inventory/builder changes after local review. This implementation has not been published.
 - [ ] Verify real Google consent, login, explicit account linking and cancellation on desktop and phone.

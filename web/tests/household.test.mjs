@@ -271,3 +271,116 @@ test('room dashboard links existing and new chore routines; deleting rooms clear
   assert.ok(state.occurrences.some(t => t.id === task.id));
   assert.equal(state.chores.find(c => c.id === second.choreId).roomId, 'kitchen');
 });
+
+// Home Studio grid layouts saved in the household aggregate.
+const studio = async () => (await import('../builder/model.ts'));
+const migrate = async () => (await import('../builder/migrate.ts'));
+
+test('Studio layouts are parent-managed, versioned, visible to members and paired screens, and leave the room layout untouched', async () => {
+  const { starterPlan } = await studio();
+  const { starterHomePlan } = await import('../lib/home-plan.mjs');
+  const f = await fixture(), plan = starterPlan(), rooms = starterHomePlan();
+  assert.equal((await f.parent.send('home-plan/save', { plan: rooms, version: 0 })).status, 200);
+  assert.equal((await f.parent.send('state')).body.studioPlan, undefined);
+  assert.equal((await f.child.send('studio/save', { plan, version: 0 })).status, 403);
+  assert.equal((await client(f.db).send('studio/save', { plan, version: 0 })).status, 401);
+  const saved = await f.parent.send('studio/save', { plan, version: 0 });
+  assert.equal(saved.status, 200); assert.equal(saved.body.studioPlanVersion, 1);
+  const childState = (await f.child.send('state')).body;
+  assert.deepEqual(childState.studioPlan, plan); assert.equal(childState.studioPlanVersion, 1);
+  assert.deepEqual(childState.homePlan, rooms); assert.equal(childState.homePlanVersion, 1);
+  await f.parent.send('pair', {});
+  const screen = client(f.db); screen.setCookies({ dh_device: f.parent.cookies().dh_device });
+  assert.deepEqual((await screen.send('state')).body.studioPlan, plan);
+  assert.equal((await screen.send('studio/save', { plan, version: 1 })).status, 401);
+  assert.equal((await client(f.db).send('state')).body.studioPlan, undefined);
+  const stored = await read(f.db);
+  assert.deepEqual(stored.state.studioPlan, plan); assert.deepEqual(stored.state.homePlan, rooms);
+  assert.ok(stored.state.activity.some(a => a.message === 'saved the Home Studio layout'));
+});
+
+test('Studio saves reject stale and simultaneous edits and invalid grids without changing the saved layout', async () => {
+  const { starterPlan, emptyPlan } = await studio();
+  const f = await fixture(), plan = starterPlan();
+  const attempts = await Promise.all([f.parent.send('studio/save', { plan, version: 0 }), f.parent.send('studio/save', { plan: emptyPlan(), version: 0 })]);
+  assert.deepEqual(attempts.map(r => r.status).sort(), [200, 409]);
+  assert.match(attempts.find(r => r.status === 409).body.error, /another device/);
+  const winner = (await f.parent.send('state')).body.studioPlan;
+  assert.equal((await f.parent.send('studio/save', { plan, version: 0 })).status, 409);
+  const malformed = [
+    p => { p.schema = 2; }, p => { p.tiles.push({ ...p.tiles[0] }); }, p => { p.tiles[0].room = 'missing'; },
+    p => { p.walls.push({ x: 19, z: 0, axis: 'h', kind: 'wall' }); }, p => { p.furniture[0].rotation = 45; },
+    p => { p.furniture[0].kind = '__proto__'; }, p => { p.furniture.push({ ...p.furniture[1], id: 'clash' }); },
+    p => { p.rooms = []; }, p => { delete p.name; },
+  ];
+  for (const mutate of malformed) {
+    const bad = structuredClone(plan); mutate(bad);
+    assert.equal((await f.parent.send('studio/save', { plan: bad, version: 1 })).status, 400);
+  }
+  assert.equal((await f.parent.send('studio/save', { version: 1 })).status, 400);
+  const state = (await f.parent.send('state')).body;
+  assert.deepEqual(state.studioPlan, winner); assert.equal(state.studioPlanVersion, 1);
+  assert.equal((await f.parent.send('studio/save', { plan, version: 1 })).body.studioPlanVersion, 2);
+});
+
+test('the largest valid Studio grid fits within the request size limit', async () => {
+  const { SIZE, validatePlan } = await studio();
+  const f = await fixture();
+  const rooms = Array.from({ length: 30 }, (_, i) => ({ id: crypto.randomUUID(), name: `Room number ${i + 1} with a long name`.slice(0, 60) }));
+  const tiles = []; for (let x = 0; x < SIZE; x++) for (let z = 0; z < SIZE; z++) tiles.push({ x, z, surface: 'stone', room: rooms[(x + z) % 30].id });
+  const walls = [];
+  for (let x = 0; x < SIZE; x++) for (let z = 0; z <= SIZE; z++) walls.push({ x, z, axis: 'h', kind: 'window' });
+  for (let x = 0; x <= SIZE; x++) for (let z = 0; z < SIZE; z++) walls.push({ x, z, axis: 'v', kind: 'window' });
+  const furniture = Array.from({ length: 150 }, (_, i) => ({ id: crypto.randomUUID(), kind: 'plant', x: i % SIZE, z: Math.floor(i / SIZE), rotation: 270, color: '#aabbcc' }));
+  const plan = validatePlan({ schema: 1, name: 'x'.repeat(70), rooms, tiles, walls, furniture });
+  const result = await f.parent.send('studio/save', { plan, version: 0 });
+  assert.equal(result.status, 200, result.body.error);
+  assert.ok(JSON.stringify({ plan, version: 0 }).length < 100000);
+});
+
+test('a saved room layout converts to Studio with chore links intact; Studio then becomes the active layout for links', async () => {
+  const { fromRoomsLayout } = await migrate();
+  const { starterHomePlan } = await import('../lib/home-plan.mjs');
+  const f = await fixture(), rooms = starterHomePlan();
+  await f.parent.send('home-plan/save', { plan: rooms, version: 0 });
+  const living = await chore(f, { title: 'Sweep living room', roomId: 'living' });
+  const kitchen = await chore(f, { title: 'Wipe counters', roomId: 'kitchen' });
+  const { plan } = fromRoomsLayout((await f.parent.send('state')).body.homePlan, 'Test home');
+  assert.deepEqual(plan.rooms.map(r => r.id), rooms.rooms.map(r => r.id));
+  const saved = await f.parent.send('studio/save', { plan, version: 0 });
+  assert.equal(saved.status, 200); assert.equal(saved.body.clearedRoomLinks, 0);
+  let state = (await f.parent.send('state')).body;
+  assert.equal(state.chores.find(c => c.id === living.choreId).roomId, 'living');
+  assert.equal(state.chores.find(c => c.id === kitchen.choreId).roomId, 'kitchen');
+  // A Studio-only room can be linked; a room that exists only in the original layout cannot.
+  const studioPlan = structuredClone(plan);
+  studioPlan.rooms = studioPlan.rooms.filter(r => r.id !== 'kitchen').concat({ id: 'garden', name: 'Garden' });
+  studioPlan.tiles = studioPlan.tiles.map(t => t.room === 'kitchen' ? { ...t, room: 'garden' } : t);
+  const second = await f.parent.send('studio/save', { plan: studioPlan, version: 1 });
+  assert.equal(second.status, 200); assert.equal(second.body.clearedRoomLinks, 1);
+  state = (await f.parent.send('state')).body;
+  assert.equal(state.chores.find(c => c.id === kitchen.choreId).roomId, null);
+  assert.ok(state.occurrences.some(t => t.id === kitchen.id), 'unlinking keeps the routine history');
+  assert.equal((await f.parent.send('chores/set-room', { id: kitchen.choreId, roomId: 'garden' })).status, 200);
+  assert.equal((await f.parent.send('chores/set-room', { id: kitchen.choreId, roomId: 'kitchen' })).status, 400);
+  assert.equal((await f.child.send('chores/set-room', { id: kitchen.choreId, roomId: 'living' })).status, 403);
+  assert.equal((await chore(f, { title: 'Water plants', roomId: 'garden' })).title, 'Water plants');
+  assert.equal((await f.parent.send('chores/add', { title: 'Old room', repeat: 'once', date: today(), time: '18:00', assignees: [f.childId], roomId: 'kitchen' })).status, 400);
+  // Saving the original layout again keeps it readable and does not clear links to Studio rooms.
+  assert.equal((await f.parent.send('home-plan/save', { plan: rooms, version: 1 })).status, 200);
+  state = (await f.parent.send('state')).body;
+  assert.equal(state.chores.find(c => c.id === kitchen.choreId).roomId, 'garden');
+  assert.deepEqual(state.homePlan, rooms);
+});
+
+test('households saved before Studio persistence still load, link chores and accept a first Studio save', async () => {
+  const { starterPlan } = await studio();
+  const f = await fixture();
+  await change(f.db, s => { delete s.studioPlan; delete s.studioPlanVersion; delete s.homePlan; delete s.homePlanVersion; });
+  const state = (await f.child.send('state')).body;
+  assert.equal(state.studioPlan, undefined); assert.equal(state.studioPlanVersion, undefined);
+  const task = await chore(f);
+  assert.equal((await f.parent.send('chores/set-room', { id: task.choreId, roomId: 'living' })).status, 400);
+  assert.equal((await f.parent.send('studio/save', { plan: starterPlan(), version: 0 })).status, 200);
+  assert.equal((await f.parent.send('chores/set-room', { id: task.choreId, roomId: 'living' })).status, 200);
+});

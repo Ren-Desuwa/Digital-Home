@@ -20,7 +20,9 @@ Run `npm --prefix web run dev:builder` (port 5174), `npm --prefix web run test:b
 
 Import this GitHub repository into Vercel using the repository root. The root `vercel.json` sets the install/build commands and output directory; `web/vercel.json` also supports an existing Vercel project rooted at `web`. No environment variables or database are required for Studio. Both `/` and `/builder` open Studio in that deployment. Avoid overriding these settings with a Next.js framework preset.
 
-Studio automatically saves in this browser, with explicit save, JSON export/import and PNG snapshots. It does not synchronize layouts between devices, authenticate household members, or connect the new grid schema to chores. The existing Cloudflare/D1 household app is a separate deployment, retains its original layout schema, and exposes Studio at `/builder` with a link from its existing home view. No household data is included in the static preview.
+On the static Vercel deployment Studio automatically saves in this browser, with explicit save, JSON export/import and PNG snapshots. No household data is included in the static preview.
+
+Inside the Cloudflare/D1 household app, Studio at `/builder` saves to the household instead (branch `studio-household-sync`, not yet deployed): parents save explicitly with **Save home**, members and paired screens see the same layout in Explore mode, and a save made from an out-of-date copy is rejected. If the household only has the original rectangular-room layout, Studio opens a converted copy (same room ids, whole-metre tiles, walls around each room, no inferred doors); the original layout is never overwritten. Once a Studio layout is saved it becomes the household layout for chore room links, and the room panel in Studio lists, links and unlinks routines. Saving a layout that drops a room clears that room's routine links without deleting the routines or their history.
 
 ## Run locally
 
@@ -64,9 +66,13 @@ This starter supports one floor, up to 20 rooms, 100 furniture items and a 30 ×
 ```sh
 cd web
 npm test
+npm run test:builder
 npm run typecheck
 npm run build
+npm run build:builder
 ```
+
+The test scripts need Node.js 23.6 or later (they use `node --test-isolation`). GitHub Actions runs all five commands on Node 24 for every push and pull request (`.github/workflows/checks.yml`).
 
 Integration tests execute the generated SQL migrations in real SQLite and exercise the same Request/Response API used in production. They cover authentication, permissions, PIN pairing, recovery, recurrence, rotation, completion/review races, grocery synchronization, recipe links, and concurrent reward spending.
 
