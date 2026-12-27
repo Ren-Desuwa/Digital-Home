@@ -40,7 +40,7 @@ export function householdLayout(state: State, today = manilaToday()): HouseholdL
   };
 }
 
-async function readJson(response: Response) {
+async function readJson(response: Response): Promise<State | null> {
   if (!response.headers.get('content-type')?.includes('application/json')) return null;
   try { return await response.json(); } catch { return null; }
 }
@@ -57,7 +57,7 @@ export async function connectHousehold(fetchImpl: Fetch = fetch): Promise<Studio
 
 async function post(path: string, body: unknown, fetchImpl: Fetch) {
   const response = await fetchImpl('/api/' + path, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body) });
-  return { status: response.status, body: (await readJson(response)) || {} };
+  return { status: response.status, body: (await readJson(response)) || ({} as State) };
 }
 
 export type SaveResult = { ok: true; version: number; clearedRoomLinks: number } | { ok: false; conflict: boolean; message: string };
