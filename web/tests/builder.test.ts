@@ -46,3 +46,9 @@ test('import strips unknown fields and rejects colliding furniture added across 
   const p = { ...fixture(), token: 'discard', furniture: [piece()] }; assert.equal('token' in validatePlan(p), false);
   p.walls = [{ axis: 'v', x: 1, z: 0, kind: 'wall' }]; assert.throws(() => validatePlan(p), /wall crosses/);
 });
+test('name edits keep the trimmed draft and fall back to the previous name when blank', async () => {
+  const { settledName } = await import('../builder/NameInput');
+  assert.equal(settledName('  Lola’s house ', 'Our little home'), 'Lola’s house');
+  assert.equal(settledName('', 'Our little home'), 'Our little home');
+  assert.equal(settledName('   ', 'Kitchen'), 'Kitchen');
+});
