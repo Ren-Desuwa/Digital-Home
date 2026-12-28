@@ -112,7 +112,7 @@ The current builder is a starting version, not an architectural CAD tool.
 - [ ] Doors, windows, custom wall geometry and multiple floors.
 - [ ] Richer furniture models and collision detection between furniture items. Current validation checks furniture remains inside its room.
 - [ ] Member room locations and room-based presence. The current roster shows manually set home/away only.
-- [ ] Complete/review chores directly inside the 3D dashboard. Current room task cards are read-only; existing Chores & tasks retains these actions.
+- [x] Complete/review chores directly inside the 3D dashboard. Room task cards now offer Mark done, Approve and Return with the same rules and API calls as Chores & tasks (branch `dashboard-room-chores`; not yet checked in a browser). Reassigning, help requests and archiving stay in Chores & tasks.
 - [ ] Choose priorities for these additions after the starter is reviewed.
 
 ## Deferred / outside the current implementation

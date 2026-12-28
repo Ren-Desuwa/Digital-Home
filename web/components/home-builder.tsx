@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Check, ChevronLeft, ChevronRight, Grid2X2, Plus, RotateCcw, Save, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
+import { Box, ChevronLeft, ChevronRight, Grid2X2, Plus, RotateCcw, Save, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
+import { RoomTasks } from './room-tasks';
 import { furnitureCatalog, furnitureFootprint, starterHomePlan, validateHomePlan } from '../lib/home-plan.mjs';
 import { surfaces, type Plan as StudioPlan } from '../builder/model';
 import { savedStudioPlan, studioGeometry } from './studio-dashboard';
@@ -140,7 +141,8 @@ export function HomeBuilder({ data, parent, act, refresh }: { data: Item; parent
   const updateRoom = (patch: Partial<Room>) => edit({ ...plan, rooms: plan.rooms.map(r => r.id === room.id ? { ...r, ...patch } : r) });
   const updateItem = (patch: Partial<Furniture>) => edit({ ...plan, furniture: plan.furniture.map(f => f.id === item?.id ? { ...f, ...patch } : f) });
   const select = (roomId: string, itemId = '') => { setSelectedRoom(roomId); setSelectedItem(itemId); };
-  const due = (data.occurrences || []).filter((t: Item) => t.date <= new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()) && t.status !== 'done');
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const due = (data.occurrences || []).filter((t: Item) => t.date <= today && t.status !== 'done');
   // Room links follow the routine, including occurrences created before the link.
   const taskRoom = (task: Item) => data.chores.find((c: Item) => c.id === task.choreId)?.roomId;
   const counts: Record<string, number> = Object.fromEntries(viewRooms.map(r => [r.id, due.filter((t: Item) => taskRoom(t) === r.id).length]));
@@ -188,7 +190,7 @@ export function HomeBuilder({ data, parent, act, refresh }: { data: Item; parent
         {item && <><div className="form-grid"><MeterField label="Item X" value={item.x} max={15} onChange={x => updateItem({ x })} /><MeterField label="Item Z" value={item.z} max={15} onChange={z => updateItem({ z })} /></div><div className="row-actions"><button className="button secondary" onClick={() => updateItem({ rotation: (item.rotation + 90) % 360 })}><RotateCcw size={14} />Rotate {item.rotation}°</button><button className="text-button danger" onClick={() => { edit({ ...plan, furniture: plan.furniture.filter(f => f.id !== item.id) }); setSelectedItem(''); }}><Trash2 size={14} />Remove item</button></div></>}
         <div className="home-reload"><button className="text-button" onClick={() => dirty ? setConfirmReload(true) : reload()}>Reload saved layout</button>{confirmReload && <div><p>Discard your unsaved layout changes?</p><button className="text-button danger" onClick={reload}>Discard and reload</button><button className="text-button" onClick={() => setConfirmReload(false)}>Keep editing</button></div>}</div>
       </fieldset> : <div className="home-room-dashboard">
-        {roomTasks.length ? roomTasks.map((task: Item) => <div className="home-task" key={task.id}><span>{task.status === 'pending' ? '◷' : '○'}</span><div><strong>{task.title}</strong><p>{data.members.find((m: Item) => m.id === task.assigneeId)?.name} · {task.status === 'pending' ? 'Needs parent review' : `${task.date} · ${task.time}`}</p></div></div>) : <p className="home-note"><Check size={16} /> No chores due in this room.</p>}
+        <RoomTasks tasks={roomTasks} data={{ user: data.user, members: data.members }} today={today} act={act} />
         {parent && <form onSubmit={async e => { e.preventDefault(); const form = e.currentTarget; const id = new FormData(form).get('choreId'); if (id && await act('chores/set-room', { id, roomId: viewRoom.id }, 'Routine linked to room.', false)) form.reset(); }}><label className="field"><span>Link a routine to this room</span><select name="choreId" required disabled={!roomLinkable} defaultValue=""><option value="" disabled>Choose a routine</option>{data.chores.filter((c: Item) => !c.archived && c.roomId !== viewRoom.id).map((c: Item) => <option key={c.id} value={c.id}>{c.title}</option>)}</select></label><button className="button secondary" disabled={saving || !roomLinkable}>Link routine</button>{!data.homePlan && !data.studioPlan && <p className="home-note">Save your home layout before linking chores.</p>}</form>}
         {data.chores.filter((c: Item) => !c.archived && c.roomId === viewRoom.id).map((c: Item) => <div className="home-linked-routine" key={c.id}><span>{c.title}</span>{parent && <button className="text-button" onClick={() => act('chores/set-room', { id: c.id, roomId: null }, 'Room link removed.', false)}>Unlink</button>}</div>)}
         <h3>Who’s around?</h3>{data.members.map((m: Item) => <div className="home-member" key={m.id}><span className={`home-presence ${m.status}`} /><strong>{m.name}</strong><small>{m.status === 'home' ? 'Home' : 'Away'}</small></div>)}
