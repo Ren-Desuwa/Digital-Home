@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { emptyPlan, starterPlan, surfaces } from '../builder/model';
+import { fromRoomsLayout, type RoomsLayout } from '../builder/migrate';
+import { starterHomePlan } from '../lib/home-plan.mjs';
+import { WALL_HEIGHT, savedStudioPlan, studioGeometry } from '../components/studio-dashboard';
+
+test('the household view draws one floor per Studio tile, in the tile surface color, owned by its room', () => {
+  const plan = starterPlan();
+  const { floors } = studioGeometry(plan);
+  assert.equal(floors.length, plan.tiles.length);
+  const first = plan.tiles[0], floor = floors[0];
+  assert.deepEqual([floor.x, floor.z, floor.size, floor.roomId], [first.x * 100, first.z * 100, 100, first.room]);
+  assert.equal(floor.color, surfaces.find(s => s.id === first.surface)!.color);
+});
+
+test('doors become gaps, walls and windows become low boxes that select a room', () => {
+  const plan = starterPlan();
+  const { boxes } = studioGeometry(plan);
+  const wallBoxes = boxes.filter(b => b.id === b.roomId);
+  assert.equal(wallBoxes.length, plan.walls.filter(w => w.kind !== 'door').length);
+  assert.ok(wallBoxes.every(b => b.h === WALL_HEIGHT && plan.rooms.some(r => r.id === b.roomId)));
+  assert.ok(wallBoxes.some(b => b.label.startsWith('Window of')));
+});
+
+test('furniture sits in the room of its tile and rugs are flagged so they paint under other pieces', () => {
+  const plan = starterPlan();
+  const { boxes } = studioGeometry(plan);
+  for (const item of plan.furniture) {
+    const piece = boxes.find(b => b.id === item.id)!;
+    const tile = plan.tiles.find(t => t.x === item.x && t.z === item.z)!;
+    assert.equal(piece.roomId, tile.room, item.id);
+    assert.equal(piece.color, item.color);
+    assert.equal(Boolean(piece.rug), item.kind === 'rug');
+  }
+});
+
+test('room labels sit at the middle of each room and report its floor area', () => {
+  const { labels } = studioGeometry(starterPlan());
+  const living = labels.find(l => l.id === 'living')!;
+  // Living room covers x 4–9 and z 5–9 in the starter plan.
+  assert.deepEqual([living.x, living.z, living.area], [700, 750, 30]);
+  assert.deepEqual(labels.map(l => l.id), ['living', 'kitchen', 'bedroom', 'bathroom']);
+});
+
+test('a migrated original layout keeps its room ids, so chore counts per room still match', () => {
+  const legacy = starterHomePlan() as RoomsLayout;
+  const { plan } = fromRoomsLayout(legacy);
+  const { labels } = studioGeometry(plan);
+  assert.deepEqual(labels.map(l => l.id).sort(), legacy.rooms.map(r => r.id).sort());
+});
+
+test('the dashboard falls back to the rectangular layout when no Studio floor is saved', () => {
+  assert.equal(savedStudioPlan({}), null);
+  assert.equal(savedStudioPlan({ studioPlan: emptyPlan() }), null);
+  assert.equal(savedStudioPlan({ studioPlan: { schema: 2, tiles: [{}], rooms: [{}] } }), null);
+  const plan = starterPlan();
+  assert.equal(savedStudioPlan({ studioPlan: plan }), plan);
+});

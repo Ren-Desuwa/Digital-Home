@@ -59,6 +59,8 @@ Parents can manage device records under **Household → Our devices**: name/mode
 
 After saving a layout, parents can link existing routines to rooms from **Household view**, or choose a room when adding a new chore. The 3D dashboard shows due/pending chore counts, assigned members and the manual home/away roster. Complete/review chores in **Chores & tasks**. Removing a room clears its routine links and removes its furniture, while preserving chores and task history.
 
+Once a parent saves a Home Studio layout, **Household view** draws that grid layout instead: floors in their Studio surface colors, low cutaway walls and windows, door gaps and Studio furniture, with the same room labels, due/pending counts and room routine links. Room ids carry over from the original layout, so existing chore links keep their counts. **Build & furnish** still edits the original rectangular layout, which stays saved but is no longer shown in Household view. Households without a saved Studio floor keep the rectangular view.
+
 This starter supports one floor, up to 20 rooms, 100 furniture items and a 30 × 30 m site. Doors/windows, direct object dragging, multiple floors and member room locations are not implemented. These new features have not been deployed or browser-tested yet. See [the active roadmap](ROADMAP_NEXT.md).
 
 ## Validation

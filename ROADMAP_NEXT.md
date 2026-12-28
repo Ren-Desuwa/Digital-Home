@@ -91,7 +91,7 @@ The checklists below preserve the local starter work and remaining validation ta
 - [x] Save layouts in household storage with parent-only edits, member/paired-screen viewing, validation and stale-edit protection.
 - [x] Start the 3D household dashboard: link chore routines to rooms, show due/pending counts and assignments by room, display the household's manual home/away roster.
 - [x] Save Home Studio grid layouts in household storage (parent-only, versioned, stale saves rejected), convert existing rectangular layouts with room ids kept, and link routines to Studio rooms. On a branch; not browser-tested or deployed.
-- [ ] Show the saved Studio layout in the household's 3D dashboard instead of the rectangular layout, or decide to keep both views.
+- [x] Show the saved Studio layout in the household's 3D dashboard instead of the rectangular layout. Household view draws the Studio grid (tiles, walls, windows, door gaps, furniture) with room chore counts when one is saved, and the rectangular layout otherwise; Build & furnish still edits the original rooms. Not browser-tested or deployed.
 - [ ] Browser and touch QA for inventory and builder. Browser automation was unavailable during this implementation; tests and builds are not a substitute for this check.
 - [ ] Deploy the inventory/builder changes after local review. This implementation has not been published.
 - [ ] Verify real Google consent, login, explicit account linking and cancellation on desktop and phone.
