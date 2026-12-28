@@ -84,3 +84,11 @@ Cloudflare Worker version: `bc2b89a3-297e-42b7-8ccc-18bced737f72`.
 - The cards call the existing `tasks/complete` and `tasks/review` endpoints; no server, schema or permission change. `web/lib/room-tasks.mjs` mirrors the server rules for which buttons appear, and the toasts match Chores & tasks. Reassign, help requests and archiving stay in Chores & tasks. New code is in `web/components/room-tasks.tsx`; `home-builder.tsx` only swaps the read-only list for it.
 - Rebased on the Studio-layout dashboard change, so the cards show the chores of whichever room is selected in the active layout (Studio rooms once saved). Locally (Node 22): 36 household tests (4 new in `tests/room-tasks.test.mjs`), 25 Studio tests, TypeScript checking, the Studio Vite build and the household Vinext build pass. The new tests check, against the real API handler, that the card offers Mark done and review exactly when the server accepts them for a parent, a signed-in child, a paired screen with no profile and a child opened on a paired screen by PIN, that a return keeps its note, and server-rendered card markup for each viewer. ESLint reports no errors in the new files; `home-builder.tsx` keeps its existing errors.
 - Not verified: no browser, touch or phone check of the cards (no browser is available in the cloud sandbox). Nothing was deployed.
+
+## 28 December 2026 — accessibility pass (branch `a11y-pass`)
+
+- Audited the household app and Home Studio in the code against WCAG 2.2 AA; findings, fixes and what is left are in `ACCESSIBILITY.md`.
+- Darkened 118 text colours that were below AA contrast (only colour values changed), exposed toggle state with `aria-pressed`/`aria-current` on 18 buttons, named the Studio dialog, added a skip link, hid decorative glyphs from screen readers and turned off camera damping under reduced motion.
+- New `web/tests/a11y.test.mjs` (5 tests, part of `npm test`) checks CSS contrast, the strict jsx-a11y rules, toggle state, names on icon-only buttons, page language and dialog names. It reuses the repo's existing lint packages; no dependency was added.
+- Locally (Node 22): household tests including the new checks, Studio tests, TypeScript checking, the Studio Vite build and the household Vinext build pass.
+- Not verified: no browser, keyboard-only, screen reader, zoom or phone check. Nothing was deployed.

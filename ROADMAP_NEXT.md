@@ -96,7 +96,8 @@ The checklists below preserve the local starter work and remaining validation ta
 - [ ] Deploy the inventory/builder changes after local review. This implementation has not been published.
 - [ ] Verify real Google consent, login, explicit account linking and cancellation on desktop and phone.
 - [ ] Complete the real family trial and fix observed issues.
-- [ ] Complete an accessibility audit.
+- [x] Accessibility audit in the code: contrast, toggle states, dialog names, skip link and reduced motion fixed, with automated checks (`ACCESSIBILITY.md`).
+- [ ] Accessibility check in a real browser and screen reader, and a decision on the smallest text sizes (see `ACCESSIBILITY.md`).
 - [ ] Use the recorded devices to choose PWA versus mobile wrapper.
 
 ## Hard

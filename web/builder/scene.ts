@@ -42,7 +42,8 @@ export class HomeScene {
     this.camera.zoom = 1.4;
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(9, 0, 9.5);
-    this.controls.enableDamping = true;
+    // Camera glide after a drag is motion the user did not ask for; skip it when they prefer reduced motion.
+    this.controls.enableDamping = !(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
     this.controls.minZoom = .55; this.controls.maxZoom = 3;
     this.controls.maxPolarAngle = Math.PI / 2.15;
     this.controls.mouseButtons = { LEFT: T.MOUSE.ROTATE, MIDDLE: T.MOUSE.PAN, RIGHT: T.MOUSE.ROTATE };

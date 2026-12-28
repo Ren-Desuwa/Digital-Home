@@ -1,4 +1,4 @@
-.room-routines{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:10px;color:#7b8a6d}
+.room-routines{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:10px;color:#68755c}
 .room-routines ul{list-style:none;margin:6px 0 0;padding:0}
 .room-routines li{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:3px 0}
 .room-routines li span{min-width:0;overflow-wrap:anywhere}
