@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyPlan, starterPlan, surfaces } from '../builder/model';
+import { addFloor, emptyPlan, starterPlan, surfaces } from '../builder/model';
 import { fromRoomsLayout, type RoomsLayout } from '../builder/migrate';
 import { starterHomePlan } from '../lib/home-plan.mjs';
-import { WALL_HEIGHT, savedStudioPlan, studioGeometry } from '../components/studio-dashboard';
+import { WALL_HEIGHT, roomFloors, roomLevel, savedStudioPlan, studioGeometry } from '../components/studio-dashboard';
 
 test('the household view draws one floor per Studio tile, in the tile surface color, owned by its room', () => {
   const plan = starterPlan();
@@ -53,7 +53,23 @@ test('a migrated original layout keeps its room ids, so chore counts per room st
 test('the dashboard falls back to the rectangular layout when no Studio floor is saved', () => {
   assert.equal(savedStudioPlan({}), null);
   assert.equal(savedStudioPlan({ studioPlan: emptyPlan() }), null);
-  assert.equal(savedStudioPlan({ studioPlan: { schema: 2, tiles: [{}], rooms: [{}] } }), null);
+  assert.equal(savedStudioPlan({ studioPlan: { schema: 3, tiles: [{}], rooms: [{}], walls: [], furniture: [] } }), null);
   const plan = starterPlan();
   assert.equal(savedStudioPlan({ studioPlan: plan }), plan);
+});
+
+test('multi-floor Studio homes are drawn one floor at a time, picked by the selected room', () => {
+  const plan = addFloor(starterPlan());
+  plan.rooms.push({ id: 'loft', name: 'Loft' });
+  for (let x = 4; x < 7; x++) for (let z = 5; z < 8; z++) plan.tiles.push({ x, z, surface: 'oak', room: 'loft', level: 1 });
+  plan.walls.push({ x: 4, z: 5, axis: 'h', kind: 'tall-window', level: 1 });
+  plan.furniture.push({ id: 'loft-bed', kind: 'bed', x: 4, z: 5, rotation: 0, color: '#b4a7b8', level: 1 });
+  assert.equal(savedStudioPlan({ studioPlan: plan }), plan);
+  assert.equal(roomLevel(plan, 'loft'), 1); assert.equal(roomLevel(plan, 'living'), 0);
+  assert.deepEqual(roomFloors(plan, 'loft'), ['Second floor']);
+  const ground = studioGeometry(plan), upstairs = studioGeometry(plan, 1);
+  assert.equal(ground.floors.length, 90); assert.ok(!ground.boxes.some(b => b.id === 'loft-bed'));
+  assert.equal(upstairs.floors.length, 9); assert.deepEqual(upstairs.labels.map(l => l.id), ['loft']);
+  assert.equal(upstairs.boxes.find(b => b.id === 'loft-bed')?.roomId, 'loft');
+  assert.ok(upstairs.boxes.some(b => b.label === 'Window of Loft'));
 });

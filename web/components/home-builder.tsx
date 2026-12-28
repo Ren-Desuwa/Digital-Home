@@ -5,7 +5,7 @@ import { Box, ChevronLeft, ChevronRight, Grid2X2, Plus, RotateCcw, Save, Trash2,
 import { RoomTasks } from './room-tasks';
 import { furnitureCatalog, furnitureFootprint, starterHomePlan, validateHomePlan } from '../lib/home-plan.mjs';
 import { surfaces, type Plan as StudioPlan } from '../builder/model';
-import { savedStudioPlan, studioGeometry } from './studio-dashboard';
+import { roomFloors, roomLevel, savedStudioPlan, studioGeometry } from './studio-dashboard';
 
 type Room = { id: string; name: string; x: number; z: number; width: number; depth: number; height: number; color: string };
 type Furniture = { id: string; roomId: string; kind: keyof typeof furnitureCatalog; x: number; z: number; rotation: number };
@@ -31,7 +31,9 @@ function Scene({ plan, studio = null, selectedRoom, selectedItem, yaw, elevation
     for (const indices of [[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7],[4,5,6,7]]) faces.push({ points: indices.map(i => p[i]), color, id, roomId, label, selected: id === selectedItem });
   }
   // A saved Home Studio layout replaces the rectangular rooms in the household view.
-  const geometry = useMemo(() => studio ? studioGeometry(studio) : null, [studio]);
+  // Multi-floor Studio homes show the floor of the selected room.
+  const studioLevel = studio ? roomLevel(studio, selectedRoom) : 0;
+  const geometry = useMemo(() => studio ? studioGeometry(studio, studioLevel) : null, [studio, studioLevel]);
   const labels = geometry ? geometry.labels : plan.rooms.map(r => ({ id: r.id, name: r.name, x: r.x + r.width / 2, z: r.z + r.depth / 2 }));
   if (geometry) {
     geometry.floors.forEach(f => faces.push({ points: [[f.x,0,f.z],[f.x+f.size,0,f.z],[f.x+f.size,0,f.z+f.size],[f.x,0,f.z+f.size]], color: f.color, id: f.roomId, roomId: f.roomId, label: f.label, selected: f.roomId === selectedRoom && !selectedItem, floor: true, tile: true }));
@@ -99,7 +101,8 @@ function studioRoomColor(plan: StudioPlan | null, roomId: string) {
 }
 function studioRoomSummary(plan: StudioPlan, roomId: string) {
   const area = plan.tiles.filter(t => t.room === roomId).length;
-  return area ? `${area} m² · Home Studio layout` : 'No floor in Home Studio yet';
+  const floors = (plan.floors?.length || 1) > 1 ? ` · ${roomFloors(plan, roomId).join(', ')}` : '';
+  return area ? `${area} m²${floors} · Home Studio layout` : 'No floor in Home Studio yet';
 }
 
 function MeterField({ label, value, min = 0, max = 30, onChange }: { label: string; value: number; min?: number; max?: number; onChange: (n: number) => void }) {

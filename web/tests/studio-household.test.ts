@@ -89,7 +89,7 @@ test('saving reports the new version, stale-save conflicts and server errors', a
   assert.deepEqual(await saveHouseholdLayout(plan, 3, fake(json({ error: 'Parent authentication required.' }, 403)).impl), { ok: false, conflict: false, message: 'Parent authentication required.' });
   const offline = await saveHouseholdLayout(plan, 3, fake(new TypeError('offline')).impl);
   assert.equal(offline.ok, false); assert.match((offline as { message: string }).message, /could not be reached/);
-  const invalid = await saveHouseholdLayout({ ...plan, schema: 2 as 1 }, 3, fake().impl);
+  const invalid = await saveHouseholdLayout({ ...plan, schema: 3 as 2 }, 3, fake().impl);
   assert.equal(invalid.ok, false); assert.match((invalid as { message: string }).message, /not a supported/);
   const link = fake(json({ ok: true }), json({ error: 'Choose a saved room.' }, 400));
   assert.equal(await linkChoreToRoom('c1', 'living', link.impl), '');

@@ -1,9 +1,14 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { SIZE, catalog, edgeAt, footprint, surfaces, type Furnishing, type Hit, type Plan, type Wall } from './model';
+import { LEVEL_HEIGHT, SIZE, catalog, edgeAt, footprint, levelOf, stairFootprint, surfaces, type Furnishing, type Hit, type Plan, type Stair, type Wall } from './model';
+import { flatRoofTiles, roofSections } from './roof';
+
+/** Top of a wall above its floor: 0.08 m base, 2.35 m wall and its 0.045 m cap. */
+const WALL_TOP = 2.475;
 
 export type DragHandlers = { start: (itemId: string, tile: { x: number; z: number }) => boolean; move: (tile: { x: number; z: number }) => void; drop: (tile: { x: number; z: number } | null) => void };
-export type SceneOptions = { edit: boolean; tool: string; top: boolean; cutaway: boolean; grid: boolean; selected: string };
+/** `level` is the floor being edited. Floors above it are drawn only with `above`; the roof only with `roof`. */
+export type SceneOptions = { edit: boolean; tool: string; top: boolean; cutaway: boolean; grid: boolean; selected: string; level: number; above: boolean; roof: boolean };
 export class HomeScene {
   renderer: T.WebGLRenderer;
   scene = new T.Scene();
@@ -86,7 +91,7 @@ export class HomeScene {
   furniture(item: Furnishing, parent: T.Group, ghost = false, valid = true) {
     const root = new T.Group(); root.userData.itemId = item.id;
     const { w, d } = catalog[item.kind];
-    root.position.set(item.x + footprint(item).w / 2, .08, item.z + footprint(item).d / 2);
+    root.position.set(item.x + footprint(item).w / 2, levelOf(item) * LEVEL_HEIGHT + .08, item.z + footprint(item).d / 2); root.userData.level = levelOf(item);
     root.rotation.y = -item.rotation * Math.PI / 180;
     if (!ghost && item.id === this.dragHidden) root.visible = false;
     const color = ghost ? (valid ? '#71906a' : '#d57b65') : item.color;
@@ -128,6 +133,53 @@ export class HomeScene {
     }
     parent.add(root);
   }
+  /** Straight stairs: twelve treads rising one floor over three tiles, with side stringers. */
+  stairs(stair: Stair, parent: T.Group, ghost = false, valid = true) {
+    const root = new T.Group(); root.userData.stairId = stair.id; root.userData.level = stair.level;
+    const { w, d } = stairFootprint(stair);
+    root.position.set(stair.x + w / 2, stair.level * LEVEL_HEIGHT + .075, stair.z + d / 2);
+    root.rotation.y = -stair.rotation * Math.PI / 180;
+    const tread = ghost ? (valid ? '#71906a' : '#d57b65') : '#b48e69', side = ghost ? tread : '#efe6d4', opacity = ghost ? .55 : 1;
+    const steps = 12, rise = LEVEL_HEIGHT / steps, run = 3 / steps;
+    for (let i = 0; i < steps; i++) {
+      this.box(root, -.42, i * rise, -1.5 + i * run, .84, rise, run + .02, tread, opacity);
+      if (!ghost) this.box(root, -.42, i * rise, -1.5 + i * run, .84, .02, .02, '#8f6f52');
+    }
+    for (const x of [-.5, .42]) {
+      const stringer = this.box(root, x, 0, -1.5, .08, .25, Math.hypot(3, LEVEL_HEIGHT), side, opacity);
+      stringer.rotation.x = -Math.atan2(LEVEL_HEIGHT, 3); stringer.position.set(x + .04, LEVEL_HEIGHT / 2 + .05, 0);
+    }
+    if (!ghost && stair.id === this.options.selected) root.add(new T.Box3Helper(new T.Box3(new T.Vector3(-.5, 0, -1.5), new T.Vector3(.5, LEVEL_HEIGHT, 1.5)), '#bd865d'));
+    parent.add(root);
+  }
+  /** Roof over every floor area with nothing above it, for the levels currently shown. */
+  roof(plan: Plan, shownTop: number) {
+    const color = plan.roof.color, group = new T.Group(); group.userData.roof = true;
+    for (const t of flatRoofTiles(plan)) if (t.level <= shownTop) {
+      this.box(group, t.x - .04, t.level * LEVEL_HEIGHT + WALL_TOP, t.z - .04, 1.08, .16, 1.08, color);
+    }
+    const material = new T.MeshStandardMaterial({ color, roughness: .9, side: T.DoubleSide, flatShading: true });
+    const wallMaterial = new T.MeshStandardMaterial({ color: '#f1eadb', roughness: .85, side: T.DoubleSide });
+    for (const section of roofSections(plan)) {
+      if (section.level > shownTop) continue;
+      const y = section.level * LEVEL_HEIGHT + WALL_TOP, surface: number[] = [], ends: number[] = [];
+      for (const t of section.tiles) {
+        const c = [[t.x, t.z], [t.x + 1, t.z], [t.x + 1, t.z + 1], [t.x, t.z + 1]], mid = [t.x + .5, y + t.center, t.z + .5];
+        for (let i = 0; i < 4; i++) {
+          const [a, b] = [c[i], c[(i + 1) % 4]];
+          surface.push(a[0], y + t.corners[i], a[1], ...mid, b[0], y + t.corners[(i + 1) % 4], b[1]);
+        }
+      }
+      for (const e of section.edges) ends.push(e.x1, y, e.z1, e.x2, y, e.z2, e.x2, y + e.h2, e.z2, e.x1, y, e.z1, e.x2, y + e.h2, e.z2, e.x1, y + e.h1, e.z1);
+      for (const [positions, mat] of [[surface, material], [ends, wallMaterial]] as const) {
+        if (!positions.length) continue;
+        const geometry = new T.BufferGeometry(); geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3)); geometry.computeVertexNormals();
+        const mesh = new T.Mesh(geometry, mat.clone()); mesh.castShadow = true; mesh.receiveShadow = true; group.add(mesh);
+      }
+    }
+    material.dispose(); wallMaterial.dispose();
+    this.content.add(group);
+  }
   clear(group: T.Group) {
     group.traverse(o => { const m = o as T.Mesh; m.geometry?.dispose(); if (Array.isArray(m.material)) m.material.forEach(s => s.dispose()); else m.material?.dispose(); }); group.clear();
   }
@@ -142,14 +194,26 @@ export class HomeScene {
     this.controls.touches.ONE = options.edit && options.tool !== 'orbit' ? undefined as unknown as T.TOUCH : T.TOUCH.ROTATE;
     this.controls.enableRotate = !options.top;
     this.grid.visible = options.grid && options.edit;
-    this.clear(this.content); this.wallMeshes = [];
-    for (const tile of plan.tiles) {
-      const color = surfaces.find(s => s.id === tile.surface)!.color;
-      this.box(this.content, tile.x, -.045, tile.z, .99, .12, .99, color);
-      if (tile.surface === 'oak') for (let i = 1; i < 3; i++) this.box(this.content, tile.x + i / 3, .076, tile.z + .01, .008, .002, .98, '#b79a75');
+    const base = options.level * LEVEL_HEIGHT;
+    if (this.ground.constant !== -base) {
+      // Keep the camera looking at the floor being edited.
+      const shift = base + this.ground.constant; this.ground.constant = -base;
+      this.controls.target.y += shift; this.camera.position.y += shift; this.savedPosition.y += shift; this.controls.update();
     }
-    for (const wall of plan.walls) {
-      const g = new T.Group(); g.position.set(wall.x, .08, wall.z); if (wall.axis === 'v') g.rotation.y = -Math.PI / 2;
+    this.grid.position.y = options.level ? base + .08 : -.06;
+    const shownTop = options.above ? Infinity : options.level;
+    const visible = (item: { level?: number }) => levelOf(item) <= shownTop;
+    this.clear(this.content); this.wallMeshes = [];
+    for (const tile of plan.tiles.filter(visible)) {
+      const color = surfaces.find(s => s.id === tile.surface)!.color, y = levelOf(tile) * LEVEL_HEIGHT;
+      // Upper floors are a thicker slab so they read as a storey from the side.
+      if (levelOf(tile)) this.box(this.content, tile.x, y - .125, tile.z, 1, .2, 1, color);
+      else this.box(this.content, tile.x, -.045, tile.z, .99, .12, .99, color);
+      if (tile.surface === 'oak') for (let i = 1; i < 3; i++) this.box(this.content, tile.x + i / 3, y + .076, tile.z + .01, .008, .002, .98, '#b79a75');
+    }
+    for (const stair of plan.stairs.filter(st => st.level <= shownTop)) this.stairs(stair, this.content);
+    for (const wall of plan.walls.filter(visible)) {
+      const g = new T.Group(); g.position.set(wall.x, levelOf(wall) * LEVEL_HEIGHT + .08, wall.z); if (wall.axis === 'v') g.rotation.y = -Math.PI / 2;
       const add = (x: number, y: number, w: number, h: number, color = '#f1eadb') => this.box(g, x, y, -.065, w, h, .13, color);
       if (wall.kind === 'wall') { add(0, 0, 1, 2.35); add(0, 2.35, 1, .045, '#fff8e9'); add(0, 0, 1, .12, '#d5c9b4'); }
       else {
@@ -157,11 +221,16 @@ export class HomeScene {
         if (wall.kind === 'window') {
           add(.1, 0, .8, .85); add(.06, .85, .88, .08, '#bca586');
           this.box(g, .14, .94, -.035, .72, 1.02, .05, '#a5c4c1', .55); add(.48, .9, .045, 1.1, '#bca586');
+        } else if (wall.kind === 'tall-window') {
+          // Floor-to-ceiling glass with a low frame and a centre mullion.
+          add(.06, 0, .88, .1, '#bca586'); add(.06, 1.94, .88, .06, '#bca586');
+          this.box(g, .12, .1, -.035, .76, 1.84, .05, '#a5c4c1', .5); add(.48, .1, .04, 1.84, '#bca586');
         } else { add(.08, 0, .08, 2.05, '#bca586'); add(.84, 0, .08, 2.05, '#bca586'); add(.1, 2, .8, .06, '#bca586'); }
       }
       g.userData.wall = wall; this.wallMeshes.push({ mesh: g, wall }); this.content.add(g);
     }
-    for (const item of [...plan.furniture].sort((a, b) => Number(b.kind === 'rug') - Number(a.kind === 'rug'))) this.furniture(item, this.content);
+    for (const item of [...plan.furniture].filter(visible).sort((a, b) => Number(b.kind === 'rug') - Number(a.kind === 'rug'))) this.furniture(item, this.content);
+    if (options.roof && !options.top) this.roof(plan, shownTop);
     this.updateWalls(); this.dirty = true;
   }
   updateWalls() {
@@ -171,14 +240,15 @@ export class HomeScene {
       mesh.scale.y = hidden ? .16 : 1;
     }
   }
-  hover(hit: Hit | null, item: Furnishing | null, valid: boolean) {
+  hover(hit: Hit | null, item: Furnishing | null, valid: boolean, stair: Stair | null = null) {
     this.clear(this.preview);
     if (!hit || !this.options.edit || ['select', 'orbit'].includes(this.options.tool)) { this.dirty = true; return; }
-    const color = valid ? '#72916c' : '#c36952';
+    const color = valid ? '#72916c' : '#c36952', y = this.options.level * LEVEL_HEIGHT + .09;
     if (item) this.furniture(item, this.preview, true, valid);
+    else if (stair) this.stairs(stair, this.preview, true, valid);
     else if (['wall', 'door', 'window', 'erase-wall'].includes(this.options.tool)) {
-      const e = hit.edge; this.box(this.preview, e.x - (e.axis === 'v' ? .07 : 0), .09, e.z - (e.axis === 'h' ? .07 : 0), e.axis === 'h' ? 1 : .14, 1, e.axis === 'v' ? 1 : .14, color, .6);
-    } else this.box(this.preview, hit.x, .09, hit.z, 1, .07, 1, color, .65);
+      const e = hit.edge; this.box(this.preview, e.x - (e.axis === 'v' ? .07 : 0), y, e.z - (e.axis === 'h' ? .07 : 0), e.axis === 'h' ? 1 : .14, 1, e.axis === 'v' ? 1 : .14, color, .6);
+    } else this.box(this.preview, hit.x, y, hit.z, 1, .07, 1, color, .65);
     this.dirty = true;
   }
   /** Ghost of the piece being dragged, green where it fits and red where a placement rule blocks it. */
@@ -202,12 +272,14 @@ export class HomeScene {
     this.ray.setFromCamera(this.pointer, this.camera);
     const point = this.ray.ray.intersectPlane(this.ground, new T.Vector3());
     if (!point || point.x < 0 || point.x >= SIZE || point.z < 0 || point.z >= SIZE) return null;
-    const hit: Hit = { x: Math.floor(point.x), z: Math.floor(point.z), edge: edgeAt(point.x, point.z) };
+    const level = this.options.level;
+    const hit: Hit = { x: Math.floor(point.x), z: Math.floor(point.z), edge: edgeAt(point.x, point.z, level), level };
     if (this.options.tool === 'select' || this.options.tool === 'orbit') {
-      for (const intersection of this.ray.intersectObjects(this.content.children, true)) {
+      // Only pieces and stairs on the floor being edited can be picked; the roof never blocks a pick.
+      for (const intersection of this.ray.intersectObjects(this.content.children.filter(c => !c.userData.roof), true)) {
         let obj: T.Object3D | null = intersection.object;
-        while (obj && !obj.userData.itemId) obj = obj.parent;
-        if (obj) { hit.itemId = obj.userData.itemId; break; }
+        while (obj && !obj.userData.itemId && !obj.userData.stairId) obj = obj.parent;
+        if (obj && obj.userData.level === level) { if (obj.userData.itemId) hit.itemId = obj.userData.itemId; else hit.stairId = obj.userData.stairId; break; }
       }
     }
     return hit;
@@ -249,7 +321,7 @@ export class HomeScene {
     const p = this.camera.position.clone().sub(this.controls.target); p.applyAxisAngle(new T.Vector3(0, 1, 0), delta); this.camera.position.copy(this.controls.target).add(p); this.controls.update(); this.dirty = true;
   }
   zoom(delta: number) { this.camera.zoom = T.MathUtils.clamp(this.camera.zoom * delta, .55, 3); this.camera.updateProjectionMatrix(); this.dirty = true; }
-  reset() { this.controls.target.set(9, 0, 9.5); this.camera.position.set(27, 24, 29); this.savedPosition.copy(this.camera.position); if (this.options.top) this.camera.position.set(9, 35, 9.51); this.camera.zoom = 1.4; this.camera.updateProjectionMatrix(); this.controls.update(); this.dirty = true; }
+  reset() { const y = this.options.level * LEVEL_HEIGHT; this.controls.target.set(9, y, 9.5); this.camera.position.set(27, 24 + y, 29); this.savedPosition.copy(this.camera.position); if (this.options.top) this.camera.position.set(9, 35 + y, 9.51); this.camera.zoom = 1.4; this.camera.updateProjectionMatrix(); this.controls.update(); this.dirty = true; }
   snapshot() { this.renderer.render(this.scene, this.camera); return this.renderer.domElement.toDataURL('image/png'); }
   dispose() {
     this.resize.disconnect(); this.controls.removeEventListener('change', this.changed); this.controls.dispose(); this.renderer.setAnimationLoop(null);

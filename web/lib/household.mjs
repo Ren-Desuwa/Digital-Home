@@ -194,7 +194,8 @@ export async function handle(request, db, env = {}, transport = fetch) {
     const origin = request.headers.get('origin');
     fail(origin === new URL(request.url).origin, 'Invalid request origin.', 403);
     fail(request.headers.get('content-type')?.includes('application/json'), 'JSON required.', 415);
-    const raw = await request.text(); fail(raw.length < 100000, 'Request is too large.', 413);
+    // Sized for a four-floor Home Studio layout; every other request is far smaller.
+    const raw = await request.text(); fail(raw.length < 400000, 'Request is too large.', 413);
     let b; try { b = JSON.parse(raw); } catch { throw new AppError('Invalid JSON.'); }
     fail(b && typeof b === 'object' && !Array.isArray(b), 'Invalid request.');
     const cookies = [];

@@ -31,7 +31,7 @@ Confirmed user preferences:
 
 Proposed first prototype from that discussion: one floor, paintable floor tiles, drawable edge walls, doors, and a small furniture catalog with grid snapping and 90-degree rotation. Transparent placement previews, erase, undo/redo, zoom/pan, cutaway walls and top view were proposed controls. Keep building and camera gestures distinct, and preserve room naming and links to chores.
 
-These prototype details remain proposals beyond the confirmed preferences above. A cozy dollhouse style and a starter home with an empty-plot option were suggested; the starting layout was not decided. Roofs, windows and multiple floors remain later expansion candidates.
+These prototype details remain proposals beyond the confirmed preferences above. A cozy dollhouse style and a starter home with an empty-plot option were suggested; the starting layout was not decided. Roofs, windows and multiple floors were later expansion candidates; Home Studio now has them (December 2026, see below).
 
 The grid interaction is now implemented in the separate Home Studio prototype. Versioned household persistence and chore integration for grid layouts are implemented on branch `studio-household-sync` without removing rectangular-room layouts (see `VERIFICATION.md` for what was and wasn't tested). Still open: review on actual devices and in a real browser against the household app, deciding whether to retire the original rectangular editor, showing the Studio layout in the household's own 3D dashboard (it still draws the rectangular layout). Direct furniture dragging (3D and 2D, with arrow-key nudging) and browser-local layout version history are implemented on branch `studio-drag-and-versions`, not yet checked in a browser or on a touchscreen.
 
@@ -53,7 +53,7 @@ The architecture must support household-scoped membership and authorization, sep
 | 4. Household chat | Persistent messages, unread counts, typing indicators, attachments, notification preferences | Authorized household members can communicate reliably across devices, refreshes and reconnects. |
 | 5. Basic home builder | Create rooms, enter dimensions, switch floor-plan/3D views, browse furniture, place/move/rotate/delete objects | Users can furnish, save and reopen a usable layout. Existing numeric controls and SVG projection are an initial local implementation only. |
 | 6. Design tools | Grid snapping, undo/redo, autosave, layout versions, wall/floor finishes, furniture colors, screenshots | Users can explore designs without losing previous work. The grid Home Studio has browser autosave, undo/redo, finishes, colors, snapshots and, on the `studio-drag-and-versions` branch, browser-local named versions with preview and restore. Versions do not sync between devices. |
-| 7. Advanced home design | Multiple floors, doors, windows, stairs, roofs, exterior customization, expanded furniture catalog | Users can model more complete homes. |
+| 7. Advanced home design | Multiple floors, doors, windows, stairs, roofs, exterior customization, expanded furniture catalog | Users can model more complete homes. Home Studio has up to four floors, straight stairs, sill and tall windows, and flat, gable or hip roofs (not yet browser-tested). Exterior customization beyond roofs and a bigger furniture catalog remain open. |
 | 8. Shared design planning | Project invitations, viewer/editor permissions, comments, layout comparisons, collaborative editing | Multiple members can contribute without overwriting one another's work. |
 | 9. Mobile and public beta | Installable/mobile experience, push reminders, device performance tuning, onboarding, support and feedback | The platform is ready for broader household testing on the chosen devices. |
 
@@ -110,7 +110,8 @@ The checklists below preserve the local starter work and remaining validation ta
 The current builder is a starting version, not an architectural CAD tool.
 
 - [ ] Direct dragging/snapping for room resizing and furniture placement; the first version uses numeric controls. The separate grid Home Studio now has furniture dragging on the `studio-drag-and-versions` branch; room resizing in this older editor remains open.
-- [ ] Doors, windows, custom wall geometry and multiple floors.
+- [x] Home Studio: doors, sill and tall windows, up to four floors, straight stairs and flat/gable/hip roofs (plan schema 2; schema 1 layouts load as the ground floor). Not browser-tested.
+- [ ] Custom wall geometry (angled or curved walls), railings around stairwells, and exterior customization beyond roofs.
 - [ ] Richer furniture models and collision detection between furniture items. Current validation checks furniture remains inside its room.
 - [ ] Member room locations and room-based presence. The current roster shows manually set home/away only.
 - [x] Complete/review chores directly inside the 3D dashboard. Room task cards now offer Mark done, Approve and Return with the same rules and API calls as Chores & tasks (branch `dashboard-room-chores`; not yet checked in a browser). Reassigning, help requests and archiving stay in Chores & tasks.

@@ -1,4 +1,4 @@
-import { catalog, footprint, surfaces, tileKey, type Plan } from '../builder/model';
+import { catalog, floorName, footprint, levelOf, surfaces, tileKey, type Plan } from '../builder/model';
 
 // Home Studio plans use a 1 m grid; the household 3D view works in centimetres.
 const CELL = 100;
@@ -6,7 +6,7 @@ const CELL = 100;
 export const WALL_HEIGHT = 90;
 const WALL_THICKNESS = 8;
 const furnitureHeight: Record<string, number> = { sofa: 75, chair: 80, table: 45, dining: 75, bed: 55, cabinet: 160, counter: 90, plant: 70, rug: 2 };
-const wallColor = { wall: '#f2ece1', window: '#cfdfe0' } as const;
+const wallColor = { wall: '#f2ece1', window: '#cfdfe0', 'tall-window': '#cfdfe0' } as const;
 
 export type StudioFloor = { x: number; z: number; size: number; color: string; roomId: string; label: string };
 export type StudioBox = { x: number; y: number; z: number; w: number; h: number; d: number; color: string; id: string; roomId: string; label: string; rug?: boolean };
@@ -19,7 +19,25 @@ export type StudioGeometry = { floors: StudioFloor[]; boxes: StudioBox[]; labels
  */
 const surfaceColors: Record<string, string> = Object.fromEntries(surfaces.map(s => [s.id, s.color]));
 
-export function studioGeometry(plan: Plan): StudioGeometry {
+/** The floor a room is drawn on: the lowest floor with any of its tiles, or the ground floor. */
+export function roomLevel(plan: Plan, roomId: string) {
+  const levels = plan.tiles.filter(t => t.room === roomId).map(levelOf);
+  return levels.length ? Math.min(...levels) : 0;
+}
+/** Which floors a room spans, by name, for the room summary in multi-floor homes. */
+export function roomFloors(plan: Plan, roomId: string) {
+  const levels = [...new Set(plan.tiles.filter(t => t.room === roomId).map(levelOf))].sort();
+  return levels.map(l => plan.floors?.[l]?.name || floorName(l));
+}
+
+/** One floor of the plan (multi-floor homes are drawn a floor at a time), with levels stripped. */
+function oneFloor(plan: Plan, level: number): Plan {
+  const on = <T extends { level?: number }>(items: T[]) => items.filter(i => levelOf(i) === level).map(({ level: _level, ...rest }) => rest as T);
+  return { ...plan, tiles: on(plan.tiles), walls: on(plan.walls), furniture: on(plan.furniture) };
+}
+
+export function studioGeometry(full: Plan, level = 0): StudioGeometry {
+  const plan = oneFloor(full, level);
   const roomName = new Map(plan.rooms.map(r => [r.id, r.name]));
   const owner = new Map(plan.tiles.map(t => [tileKey(t), t.room]));
   const floors: StudioFloor[] = plan.tiles.map(t => ({ x: t.x * CELL, z: t.z * CELL, size: CELL, color: surfaceColors[t.surface] || '#e6decd', roomId: t.room, label: roomName.get(t.room) || 'Room' }));
@@ -31,7 +49,7 @@ export function studioGeometry(plan: Plan): StudioGeometry {
       : owner.get(tileKey({ x: wall.x, z: wall.z })) || owner.get(tileKey({ x: wall.x - 1, z: wall.z }));
     if (!roomId) continue;
     const half = WALL_THICKNESS / 2;
-    const label = `${wall.kind === 'window' ? 'Window' : 'Wall'} of ${roomName.get(roomId) || 'room'}`;
+    const label = `${wall.kind === 'wall' ? 'Wall' : 'Window'} of ${roomName.get(roomId) || 'room'}`;
     boxes.push(wall.axis === 'h'
       ? { x: wall.x * CELL, y: 0, z: wall.z * CELL - half, w: CELL, h: WALL_HEIGHT, d: WALL_THICKNESS, color: wallColor[wall.kind], id: roomId, roomId, label }
       : { x: wall.x * CELL - half, y: 0, z: wall.z * CELL, w: WALL_THICKNESS, h: WALL_HEIGHT, d: CELL, color: wallColor[wall.kind], id: roomId, roomId, label });
@@ -62,5 +80,5 @@ export function studioGeometry(plan: Plan): StudioGeometry {
  */
 export function savedStudioPlan(data: { studioPlan?: unknown }): Plan | null {
   const p = data.studioPlan as Plan | undefined;
-  return p && p.schema === 1 && Array.isArray(p.tiles) && p.tiles.length > 0 && Array.isArray(p.rooms) && p.rooms.length > 0 && Array.isArray(p.walls) && Array.isArray(p.furniture) ? p : null;
+  return p && [1, 2].includes(p.schema as number) && Array.isArray(p.tiles) && p.tiles.length > 0 && Array.isArray(p.rooms) && p.rooms.length > 0 && Array.isArray(p.walls) && Array.isArray(p.furniture) ? p : null;
 }

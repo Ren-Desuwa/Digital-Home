@@ -308,7 +308,7 @@ test('Studio saves reject stale and simultaneous edits and invalid grids without
   const winner = (await f.parent.send('state')).body.studioPlan;
   assert.equal((await f.parent.send('studio/save', { plan, version: 0 })).status, 409);
   const malformed = [
-    p => { p.schema = 2; }, p => { p.tiles.push({ ...p.tiles[0] }); }, p => { p.tiles[0].room = 'missing'; },
+    p => { p.schema = 3; }, p => { p.tiles.push({ ...p.tiles[0] }); }, p => { p.tiles[0].room = 'missing'; },
     p => { p.walls.push({ x: 19, z: 0, axis: 'h', kind: 'wall' }); }, p => { p.furniture[0].rotation = 45; },
     p => { p.furniture[0].kind = '__proto__'; }, p => { p.furniture.push({ ...p.furniture[1], id: 'clash' }); },
     p => { p.rooms = []; }, p => { delete p.name; },
@@ -383,4 +383,20 @@ test('households saved before Studio persistence still load, link chores and acc
   assert.equal((await f.parent.send('chores/set-room', { id: task.choreId, roomId: 'living' })).status, 400);
   assert.equal((await f.parent.send('studio/save', { plan: starterPlan(), version: 0 })).status, 200);
   assert.equal((await f.parent.send('chores/set-room', { id: task.choreId, roomId: 'living' })).status, 200);
+});
+
+test('a full four-floor Studio layout with stairs and a roof saves within the request size limit', async () => {
+  const { SIZE, MAX_FLOORS, addFloor, emptyPlan, placeStairs, validatePlan } = await studio();
+  const f = await fixture();
+  let plan = { ...emptyPlan(), roof: { style: 'hip', color: '#5f6b73', ridge: 'auto' } };
+  for (let level = 1; level < MAX_FLOORS; level++) plan = addFloor(plan);
+  for (let level = 0; level < MAX_FLOORS; level++) for (let x = 0; x < SIZE; x++) for (let z = 0; z < SIZE; z++) plan.tiles.push({ x, z, surface: 'oak', room: 'living', ...(level ? { level } : {}) });
+  // Walls on every edge except those crossing the stairs' columns, so the layout is close to the largest possible.
+  for (let level = 0; level < MAX_FLOORS; level++) for (let x = 0; x < SIZE; x++) for (let z = 0; z <= SIZE; z++) if (z <= 2 || z >= 5 || ![2, 4, 6].includes(x)) plan.walls.push({ x, z, axis: 'h', kind: 'tall-window', ...(level ? { level } : {}) });
+  for (let level = 0; level < MAX_FLOORS - 1; level++) plan = placeStairs(plan, { id: `stairs-${level}`, x: 2 + level * 2, z: 2, rotation: 0, level }).plan;
+  plan = validatePlan(plan);
+  assert.equal(plan.stairs.length, 3);
+  const result = await f.parent.send('studio/save', { plan, version: 0 });
+  assert.equal(result.status, 200, result.body.error);
+  assert.ok(JSON.stringify({ plan, version: 0 }).length < 400000);
 });

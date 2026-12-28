@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dragTarget, dropPiece, grabPiece, nudgePiece } from '../builder/drag';
 import { MAX_VERSIONS, addVersion, createVersion, matchingVersion, parseVersions, removeVersion, sameLayout, serializeVersions, type LayoutVersion } from '../builder/versions';
-import { catalog, edgeAt, edgeOnFloor, emptyPlan, footprint, placementError, starterPlan, validatePlan, wallKey, type Furnishing, type Plan } from '../builder/model';
+import { MAX_FLOORS, addFloor, catalog, edgeAt, edgeOnFloor, emptyPlan, floorIsEmpty, footprint, placeStairs, placementError, removeTopFloor, stairError, stairFootprint, stairwellAt, starterPlan, tileKey, validatePlan, wallKey, type Furnishing, type Plan, type Stair } from '../builder/model';
+import { ROOF_PITCH, roofAreas, roofSections } from '../builder/roof';
 const fixture = (): Plan => ({ ...emptyPlan(), tiles: Array.from({ length: 16 }, (_, i) => ({ x: i % 4, z: Math.floor(i / 4), surface: 'oak', room: 'living' })) });
 const piece = (patch: Partial<Furnishing> = {}): Furnishing => ({ id: 'test-piece', kind: 'sofa', x: 0, z: 0, rotation: 0, color: catalog.sofa.color, ...patch });
 test('starter layout is valid and survives a save/export/import round-trip', () => {
@@ -39,7 +40,7 @@ test('import rejects duplicate, out-of-bounds, unsupported and orphaned geometry
     p => { p.walls.push({ x: 0, z: 0, axis: 'h', kind: 'wall' }, { x: 0, z: 0, axis: 'h', kind: 'door' }); },
     p => { p.furniture.push(piece({ rotation: 45 })); }, p => { p.furniture.push(piece({ color: 'url(example)' })); },
     p => { p.furniture.push(piece({ x: 3 })); }, p => { p.furniture.push(piece(), piece()); },
-    p => { p.furniture.push(piece(), piece({ id: 'different' })); }, p => { p.schema = 2 as 1; }, p => { p.name = ''; },
+    p => { p.furniture.push(piece(), piece({ id: 'different' })); }, p => { p.schema = 3 as 2; }, p => { p.name = ''; },
   ];
   for (const mutate of mutations) { const p = fixture(); mutate(p); assert.throws(() => validatePlan(p)); }
   for (const p of [null, {}, [], { schema: 1, name: 'Bad' }]) assert.throws(() => validatePlan(p));
@@ -102,9 +103,83 @@ test('stored versions with broken layouts or fields are rejected, not silently r
   const good = version(fixture(), 'Good', '2026-12-27T10:00:00Z', 'good');
   const bad: unknown[] = [
     { ...good, id: 'has spaces' }, { ...good, name: '' }, { ...good, savedAt: 'yesterday' },
-    { ...good, plan: { ...good.plan, schema: 2 } }, { ...good, plan: { ...good.plan, furniture: [piece({ x: 3 })] } },
+    { ...good, plan: { ...good.plan, schema: 3 } }, { ...good, plan: { ...good.plan, furniture: [piece({ x: 3 })] } },
   ];
   for (const entry of bad) assert.throws(() => parseVersions(JSON.stringify([good, entry])));
   for (const raw of ['{', '{}', '"text"']) assert.throws(() => parseVersions(raw));
   assert.equal('extra' in parseVersions(JSON.stringify([{ ...good, extra: 1, plan: { ...good.plan, token: 'x' } }]))[0].plan, false);
+});
+
+// Floors, stairs and roofs (schema 2).
+const twoFloors = (): Plan => {
+  const p = addFloor(fixture());
+  for (let x = 0; x < 4; x++) for (let z = 0; z < 4; z++) p.tiles.push({ x, z, surface: 'stone', room: 'living', level: 1 });
+  return p;
+};
+const stairs = (patch: Partial<Stair> = {}): Stair => ({ id: 'stairs-1', x: 0, z: 0, rotation: 0, level: 0, ...patch });
+test('schema 1 layouts load unchanged as a single ground floor with no stairs or roof', () => {
+  const legacy = { schema: 1, name: 'Old home', rooms: [{ id: 'living', name: 'Living room' }], tiles: [{ x: 1, z: 1, surface: 'oak', room: 'living' }], walls: [{ x: 1, z: 1, axis: 'h', kind: 'window' }], furniture: [{ id: 'p', kind: 'plant', x: 1, z: 1, rotation: 0, color: '#708b61' }] };
+  const p = validatePlan(legacy);
+  assert.equal(p.schema, 2); assert.deepEqual(p.floors, [{ level: 0, name: 'Ground floor' }]); assert.deepEqual(p.stairs, []); assert.equal(p.roof.style, 'none');
+  assert.deepEqual({ tiles: p.tiles, walls: p.walls, furniture: p.furniture, rooms: p.rooms }, { tiles: legacy.tiles, walls: legacy.walls, furniture: legacy.furniture, rooms: legacy.rooms });
+  assert.deepEqual(validatePlan(JSON.parse(JSON.stringify(p))), p);
+  // A schema 1 document can't smuggle in upper-floor items.
+  assert.equal(validatePlan({ ...legacy, tiles: [{ ...legacy.tiles[0], level: 3 }] }).tiles[0].level, undefined);
+});
+test('each floor has its own tiles, walls and furniture, and keys stay unique per floor', () => {
+  const p = twoFloors(); p.walls.push({ x: 0, z: 0, axis: 'h', kind: 'wall' }, { x: 0, z: 0, axis: 'h', kind: 'tall-window', level: 1 });
+  p.furniture.push(piece(), piece({ id: 'upstairs', level: 1 }));
+  const v = validatePlan(p); assert.equal(v.tiles.length, 32); assert.equal(new Set(v.tiles.map(tileKey)).size, 32);
+  assert.equal(tileKey({ x: 1, z: 2 }), '1,2'); assert.equal(tileKey({ x: 1, z: 2, level: 1 }), '1,2,1');
+  assert.equal(placementError(v, piece({ id: 'x', level: 1 })), 'Another piece is in the way.');
+  assert.equal(placementError(v, piece({ id: 'x', level: 2 })), 'Place the whole piece on a floor.');
+  assert.throws(() => validatePlan({ ...p, tiles: [...p.tiles, { x: 0, z: 0, surface: 'oak', room: 'living', level: 2 }] }), /floor tiles/);
+  assert.throws(() => validatePlan({ ...p, floors: [p.floors[1], p.floors[0]] }), /floor list/);
+  assert.throws(() => validatePlan({ ...p, walls: [{ x: 9, z: 9, axis: 'h', kind: 'wall', level: 1 }] }), /wall placement/);
+});
+test('stairs need floor below, an open floor above and a clear path', () => {
+  const p = twoFloors();
+  assert.equal(stairError(fixture(), stairs()), 'Add a floor above before placing stairs.');
+  assert.equal(stairError(p, stairs()), 'Open the floor above the stairs first.');
+  const placed = placeStairs(p, stairs());
+  assert.equal(placed.error, ''); assert.equal(placed.plan.tiles.filter(t => t.level === 1).length, 13);
+  assert.deepEqual(validatePlan(placed.plan).stairs, [stairs()]);
+  assert.equal(stairwellAt(placed.plan, 1, 0, 2)?.id, 'stairs-1'); assert.equal(stairwellAt(placed.plan, 1, 1, 2), undefined);
+  assert.equal(placeStairs(p, stairs({ z: 2 })).error, 'Stairs need a floor under all three steps.');
+  assert.equal(placeStairs(p, stairs({ z: 18 })).error, 'Keep the whole staircase on the plot.');
+  assert.deepEqual(stairFootprint(stairs({ rotation: 90 })), { w: 3, d: 1 });
+  assert.equal(placementError(placed.plan, piece({ rotation: 90 })), 'The stairs are in the way.');
+  const blocked = { ...p, furniture: [piece({ id: 'up', kind: 'plant', level: 1 })] };
+  assert.equal(placeStairs(blocked, stairs()).error, 'Move the furniture upstairs off this spot first.');
+  assert.equal(placeStairs({ ...p, walls: [{ x: 0, z: 1, axis: 'h', kind: 'wall' }] }, stairs()).error, 'A wall crosses these stairs.');
+  assert.equal(placeStairs(placed.plan, stairs({ id: 'stairs-2', x: 0 })).error, 'Another staircase is in the way.');
+});
+test('floors can be added up to the limit and the top floor removed with its stairs', () => {
+  let p = fixture(); for (let i = 0; i < 6; i++) p = addFloor(p);
+  assert.equal(p.floors.length, MAX_FLOORS); assert.deepEqual(p.floors.map(f => f.name), ['Ground floor', 'Second floor', 'Third floor', 'Fourth floor']);
+  const placed = placeStairs(twoFloors(), stairs()).plan;
+  const removed = removeTopFloor(placed);
+  assert.equal(removed.floors.length, 1); assert.deepEqual(removed.stairs, []); assert.ok(removed.tiles.every(t => !t.level));
+  assert.equal(floorIsEmpty(addFloor(fixture()), 1), true); assert.equal(floorIsEmpty(twoFloors(), 1), false);
+});
+test('roofs cover open floor areas: gable ends stay vertical, hips slope on every side', () => {
+  // The 4 × 4 ground floor is fully covered by the upper floor, so only the upper floor gets a roof.
+  const p = twoFloors();
+  assert.deepEqual(roofAreas(p).map(a => [a.level, a.cells.length]), [[1, 16]]);
+  const gable = roofSections({ ...p, roof: { style: 'gable', color: '#b5654a', ridge: 'x' } })[0];
+  const corner = (x: number, z: number) => gable.tiles.find(t => t.x === x && t.z === z)!.corners;
+  assert.deepEqual(corner(0, 0), [0, 0, ROOF_PITCH, ROOF_PITCH]); assert.deepEqual(corner(0, 1), [ROOF_PITCH, ROOF_PITCH, 2 * ROOF_PITCH, 2 * ROOF_PITCH]);
+  assert.ok(gable.edges.length > 0 && gable.edges.every(e => e.x1 === e.x2));
+  const hip = roofSections({ ...p, roof: { style: 'hip', color: '#b5654a', ridge: 'auto' } })[0];
+  assert.equal(hip.edges.length, 0); assert.equal(Math.max(...hip.tiles.flatMap(t => t.corners)), 2 * ROOF_PITCH);
+  // An open stairwell is roofed with the floor around it; part of the ground floor sticking out gets its own roof.
+  const placed = placeStairs(p, stairs()).plan; placed.tiles.push({ x: 4, z: 0, surface: 'oak', room: 'living' });
+  assert.deepEqual(roofAreas(placed).map(a => [a.level, a.cells.length]).sort(), [[0, 1], [1, 16]]);
+  assert.equal(roofSections({ ...placed, roof: { ...placed.roof, style: 'flat' } }).length, 0);
+});
+test('roof settings are validated and stripped like the rest of the layout', () => {
+  const p = { ...fixture(), roof: { style: 'hip', color: '#5f6b73', ridge: 'auto', extra: 1 } } as unknown as Plan;
+  assert.deepEqual(validatePlan(p).roof, { style: 'hip', color: '#5f6b73', ridge: 'auto' });
+  for (const roof of [{ style: 'dome', color: '#5f6b73', ridge: 'auto' }, { style: 'hip', color: 'red', ridge: 'auto' }, { style: 'gable', color: '#5f6b73', ridge: 'y' }, null]) assert.throws(() => validatePlan({ ...fixture(), roof }), /roof/);
+  assert.equal(starterPlan().roof.style, 'gable');
 });

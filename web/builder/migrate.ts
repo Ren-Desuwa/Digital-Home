@@ -1,4 +1,4 @@
-import { SIZE, catalog, footprint, placementError, surfaces, tileKey, validatePlan, wallKey, type Furnishing, type Kind, type Plan, type Tile, type Wall } from './model';
+import { SIZE, catalog, emptyPlan, footprint, placementError, surfaces, tileKey, validatePlan, wallKey, type Furnishing, type Kind, type Plan, type Tile, type Wall } from './model';
 
 // The original household layout (lib/home-plan.mjs): rectangular rooms measured in centimetres
 // on a 30 × 30 m site, with furniture positioned relative to its room.
@@ -48,7 +48,7 @@ export function fromRoomsLayout(layout: RoomsLayout, name = 'Our home'): Migrati
     if (roomAt(t.x - 1, t.z) !== t.room) add({ x: t.x, z: t.z, axis: 'v', kind: 'wall' });
     if (roomAt(t.x + 1, t.z) !== t.room) add({ x: t.x + 1, z: t.z, axis: 'v', kind: 'wall' });
   }
-  const plan: Plan = { schema: 1, name: name.trim().slice(0, 70) || 'Our home', tiles, walls: [...walls.values()], furniture: [], rooms: rooms.length ? rooms : [{ id: 'living', name: 'Living room' }] };
+  const plan: Plan = { ...emptyPlan(), name: name.trim().slice(0, 70) || 'Our home', tiles, walls: [...walls.values()], furniture: [], rooms: rooms.length ? rooms : [{ id: 'living', name: 'Living room' }] };
   for (const item of layout.furniture.slice(0, 150)) {
     const room = layout.rooms.find(r => r.id === item.roomId);
     const label = Object.hasOwn(catalog, item.kind) ? catalog[item.kind as Kind].name : item.kind;
