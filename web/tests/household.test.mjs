@@ -7,7 +7,7 @@ import { handle, read, change, materialize, today, addDays, passwordMatches } fr
 function database() {
   const sqlite = new DatabaseSync(':memory:');
   for (const file of readdirSync(new URL('../drizzle', import.meta.url)).filter(f => f.endsWith('.sql')).sort()) sqlite.exec(readFileSync(new URL('../drizzle/' + file, import.meta.url), 'utf8'));
-  return { prepare(sql) { const stmt = sqlite.prepare(sql); let args = []; const query = { bind(...values) { args = values; return query; }, async first() { return stmt.get(...args) || null; }, async run() { const r = stmt.run(...args); return { meta: { changes: Number(r.changes) } }; } }; return query; } };
+  return { prepare(sql) { const stmt = sqlite.prepare(sql); let args = []; const query = { bind(...values) { args = values; return query; }, async first() { return stmt.get(...args) || null; }, async run() { const r = stmt.run(...args); return { meta: { changes: Number(r.changes) } }; }, async all() { return { results: stmt.all(...args) }; } }; return query; } };
 }
 function client(db) {
   let jar = {};
@@ -399,4 +399,42 @@ test('a full four-floor Studio layout with stairs and a roof saves within the re
   const result = await f.parent.send('studio/save', { plan, version: 0 });
   assert.equal(result.status, 200, result.body.error);
   assert.ok(JSON.stringify({ plan, version: 0 }).length < 400000);
+});
+
+test('Home Studio versions are shared with the household, parent-only to change and capped at 20', async () => {
+  const f = await fixture();
+  const { starterPlan, emptyPlan } = await studio();
+  const plan = starterPlan();
+  assert.deepEqual((await f.parent.send('studio/versions')).body, { versions: [], canEdit: true });
+  assert.equal((await client(f.db).send('studio/versions')).status, 401);
+  assert.equal((await f.child.send('studio/versions/save', { id: 'v1', name: 'Kid try', plan })).status, 403);
+  const saved = await f.parent.send('studio/versions/save', { id: 'v1', name: '  Before the kitchen  ', savedAt: '2026-12-20T02:00:00.000Z', plan });
+  assert.equal(saved.status, 200, saved.body.error);
+  assert.deepEqual(saved.body.versions.map(v => [v.id, v.name, v.savedAt, v.savedBy]), [['v1', 'Before the kitchen', '2026-12-20T02:00:00.000Z', 'Ren']]);
+  assert.deepEqual(saved.body.versions[0].plan, plan);
+  // Another device (the child's, read-only) sees the same list; the household row does not carry it.
+  const childView = (await f.child.send('studio/versions')).body;
+  assert.equal(childView.canEdit, false); assert.deepEqual(childView.versions, saved.body.versions);
+  assert.equal((await f.parent.send('state')).body.studioVersions, undefined);
+  // Saving the same id twice (a retried copy) keeps one version; a future time becomes now.
+  assert.equal((await f.parent.send('studio/versions/save', { id: 'v1', name: 'Other name', plan: emptyPlan() })).body.versions.length, 1);
+  const future = await f.parent.send('studio/versions/save', { id: 'v2', name: 'Empty', savedAt: '2999-01-01T00:00:00.000Z', plan: emptyPlan() });
+  assert.ok(Date.parse(future.body.versions[0].savedAt) <= Date.now());
+  assert.deepEqual(future.body.versions.map(v => v.id), ['v2', 'v1']);
+  for (const bad of [{ id: 'bad id', name: 'x', plan }, { id: 'v3', name: '', plan }, { id: 'v3', name: 'x', plan: { ...plan, tiles: 'no' } }, { id: 'v3', name: 'x'.repeat(61), plan }]) assert.equal((await f.parent.send('studio/versions/save', bad)).status, 400, JSON.stringify(bad).slice(0, 40));
+  for (let i = 0; i < 21; i++) await f.parent.send('studio/versions/save', { id: 'n' + i, name: 'Try ' + i, savedAt: new Date(Date.parse('2026-12-21T00:00:00Z') + i * 60000).toISOString(), plan });
+  const full = (await f.parent.send('studio/versions')).body.versions;
+  assert.equal(full.length, 20); assert.equal(full[0].id, 'v2'); assert.ok(!full.some(v => v.id === 'v1' || v.id === 'n0' || v.id === 'n1'));
+  assert.equal((await f.child.send('studio/versions/remove', { id: 'v2' })).status, 403);
+  const removed = await f.parent.send('studio/versions/remove', { id: 'v2' });
+  assert.equal(removed.status, 200); assert.equal(removed.body.versions.length, 19); assert.ok(!removed.body.versions.some(v => v.id === 'v2'));
+  assert.equal((await f.parent.send('studio/versions/remove', { id: 'v2' })).status, 200);
+  const activity = (await f.parent.send('state')).body.activity.map(a => a.message);
+  assert.ok(activity.includes('saved the Home Studio version “Before the kitchen”')); assert.equal(activity.filter(m => m === 'deleted a Home Studio version').length, 1);
+});
+test('a deployment without the versions table explains that it needs a database update', async () => {
+  const f = await fixture();
+  const real = f.db.prepare; f.db.prepare = sql => sql.includes('studio_versions') ? { bind() { return this; }, async all() { throw new Error('D1_ERROR: no such table: studio_versions'); }, async run() { throw new Error('D1_ERROR: no such table: studio_versions'); } } : real(sql);
+  const result = await f.parent.send('studio/versions');
+  assert.equal(result.status, 503); assert.match(result.body.error, /database update/);
 });

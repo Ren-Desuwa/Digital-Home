@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { catalog, starterPlan, tileKey, validatePlan, wallKey } from '../builder/model';
 import { fromRoomsLayout, type RoomsLayout } from '../builder/migrate';
-import { connectHousehold, householdLayout, linkChoreToRoom, saveHouseholdLayout } from '../builder/household';
+import { connectHousehold, householdLayout, linkChoreToRoom, loadHouseholdVersions, removeHouseholdVersion, saveHouseholdLayout, saveHouseholdVersion } from '../builder/household';
+import { createVersion, versionsToCopy } from '../builder/versions';
 import { starterHomePlan } from '../lib/home-plan.mjs';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -95,4 +96,38 @@ test('saving reports the new version, stale-save conflicts and server errors', a
   assert.equal(await linkChoreToRoom('c1', 'living', link.impl), '');
   assert.equal(await linkChoreToRoom('c1', 'gone', link.impl), 'Choose a saved room.');
   assert.deepEqual(JSON.parse(String(link.calls[0].init?.body)), { id: 'c1', roomId: 'living' });
+});
+
+test('shared versions load, save and delete through the household and always return its whole list', async () => {
+  const plan = starterPlan();
+  const version = createVersion(plan, 'Before the kitchen', new Date('2026-12-20T02:00:00Z'), 'v1');
+  const shared = { ...version, savedBy: 'Ren' };
+  const load = fake(json({ versions: [shared], canEdit: true }));
+  assert.deepEqual(await loadHouseholdVersions(load.impl), { ok: true, versions: [shared] });
+  assert.equal(load.calls[0].url, '/api/studio/versions');
+  const save = fake(json({ ok: true, versions: [shared] }));
+  assert.deepEqual(await saveHouseholdVersion(version, save.impl), { ok: true, versions: [shared] });
+  assert.equal(save.calls[0].url, '/api/studio/versions/save');
+  assert.deepEqual(JSON.parse(String(save.calls[0].init?.body)), { id: 'v1', name: 'Before the kitchen', savedAt: version.savedAt, plan: validatePlan(plan) });
+  const remove = fake(json({ ok: true, versions: [] }));
+  assert.deepEqual(await removeHouseholdVersion('v1', remove.impl), { ok: true, versions: [] });
+  assert.deepEqual(JSON.parse(String(remove.calls[0].init?.body)), { id: 'v1' });
+});
+
+test('shared version failures keep a readable message and never pretend to succeed', async () => {
+  const version = createVersion(starterPlan(), '', new Date('2026-12-20T02:00:00Z'), 'v1');
+  assert.deepEqual(await saveHouseholdVersion(version, fake(json({ error: 'Parent authentication required.' }, 403)).impl), { ok: false, message: 'Parent authentication required.' });
+  assert.deepEqual(await loadHouseholdVersions(fake(json({ error: 'Shared layout versions need a database update before they can be used.' }, 503)).impl), { ok: false, message: 'Shared layout versions need a database update before they can be used.' });
+  assert.equal((await removeHouseholdVersion('v1', fake(new TypeError('offline')).impl)).ok, false);
+  assert.equal((await loadHouseholdVersions(fake(json({ versions: [{ id: 'bad id' }] })).impl)).ok, false);
+});
+
+test('only browser versions the household lacks are offered for copying, oldest first', () => {
+  const plan = starterPlan();
+  const a = createVersion(plan, 'A', new Date('2026-12-20T01:00:00Z'), 'a');
+  const b = createVersion({ ...plan, name: 'B home' }, 'B', new Date('2026-12-20T02:00:00Z'), 'b');
+  const c = createVersion({ ...plan, name: 'C home' }, 'C', new Date('2026-12-20T03:00:00Z'), 'c');
+  const sameAsA = createVersion(plan, 'Shared copy of A', new Date('2026-12-21T00:00:00Z'), 'other');
+  assert.deepEqual(versionsToCopy([c, b, a], [sameAsA]).map(v => v.id), ['b', 'c']);
+  assert.deepEqual(versionsToCopy([c, b], [b, c]), []);
 });

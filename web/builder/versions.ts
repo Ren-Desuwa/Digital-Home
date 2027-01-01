@@ -3,7 +3,8 @@ import { validatePlan, type Plan } from './model';
 // Named or timestamped layout versions kept in this browser, separate from the autosaved working layout.
 export const VERSIONS_KEY = 'digital-home-studio-versions-v1';
 export const MAX_VERSIONS = 20;
-export type LayoutVersion = { id: string; name: string; savedAt: string; plan: Plan };
+/** savedBy is set on versions shared through the household: the name of the parent who saved it. */
+export type LayoutVersion = { id: string; name: string; savedAt: string; savedBy?: string; plan: Plan };
 
 // Key order differs between freshly built and validated plans, so compare with sorted keys.
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
@@ -39,14 +40,23 @@ export function matchingVersion(list: LayoutVersion[], plan: Plan) { return list
 
 /** Parse stored versions. Throws on a malformed list so the caller can leave the stored value untouched. */
 export function parseVersions(raw: string | null): LayoutVersion[] {
-  if (!raw) return [];
-  const input = JSON.parse(raw) as unknown;
+  return raw ? readVersions(JSON.parse(raw)) : [];
+}
+
+/** Check a version list read from storage or from the household. Throws if any entry is malformed. */
+export function readVersions(input: unknown): LayoutVersion[] {
   if (!Array.isArray(input) || input.length > 200) throw new Error('Saved versions could not be read.');
   return input.map(entry => {
     const v = entry as LayoutVersion;
     if (!v || typeof v.id !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(v.id) || typeof v.name !== 'string' || !v.name.trim() || v.name.length > 60 || typeof v.savedAt !== 'string' || Number.isNaN(Date.parse(v.savedAt))) throw new Error('Saved versions could not be read.');
-    return { id: v.id, name: v.name.trim(), savedAt: v.savedAt, plan: validatePlan(v.plan) };
+    const by = typeof v.savedBy === 'string' && v.savedBy.trim() ? { savedBy: v.savedBy.trim().slice(0, 60) } : {};
+    return { id: v.id, name: v.name.trim(), savedAt: v.savedAt, ...by, plan: validatePlan(v.plan) };
   }).sort((a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt));
+}
+
+/** Browser versions the household does not have yet, by id or by identical layout. Oldest first, ready to copy in order. */
+export function versionsToCopy(browser: LayoutVersion[], shared: LayoutVersion[]) {
+  return browser.filter(v => !shared.some(x => x.id === v.id || sameLayout(x.plan, v.plan))).reverse();
 }
 
 export function serializeVersions(list: LayoutVersion[]) { return JSON.stringify(list); }

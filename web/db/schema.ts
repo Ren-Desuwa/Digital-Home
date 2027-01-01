@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, index } from "drizzle-orm/sqlite-core";
 
 // A household is an atomic aggregate. Compare-and-swap revisions serialize
 // completions, approvals and reward spending across devices without lost writes.
@@ -17,3 +17,11 @@ export const oauthFlows = sqliteTable("oauth_flows", {
   data: text("data").notNull(),
   expires: integer("expires").notNull(),
 });
+// Home Studio layout versions live outside the household row so a long version list never
+// slows down or bloats every chore and reward update.
+export const studioVersions = sqliteTable("studio_versions", {
+  id: text("id").primaryKey(),
+  householdId: text("household_id").notNull(),
+  savedAt: integer("saved_at").notNull(),
+  data: text("data").notNull(),
+}, table => [index("studio_versions_household_saved").on(table.householdId, table.savedAt)]);

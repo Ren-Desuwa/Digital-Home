@@ -41,6 +41,18 @@ const clearMissingRoomLinks = s => {
   s.chores.forEach(c => { if (c.roomId && !ids.has(c.roomId)) { c.roomId = null; cleared++; } });
   return cleared;
 };
+// Home Studio layout versions: parents save and delete them, everyone signed in can read them.
+export const MAX_STUDIO_VERSIONS = 20;
+const versionId = value => { fail(typeof value === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(value), 'Invalid version.'); return value; };
+// Deployments that have not applied the studio_versions migration yet get a clear message instead of a crash.
+async function versionsQuery(run) {
+  try { return await run(); }
+  catch (error) { if (/no such table/i.test(String(error?.message))) throw new AppError('Shared layout versions need a database update before they can be used.', 503); throw error; }
+}
+export const studioVersions = db => versionsQuery(async () => {
+  const { results } = await db.prepare('SELECT data FROM studio_versions WHERE household_id = ? ORDER BY saved_at DESC, id LIMIT ?').bind('home', MAX_STUDIO_VERSIONS).all();
+  return results.map(r => JSON.parse(r.data));
+});
 const cookieValue = (request, name) => request.headers.get('cookie')?.split(';').map(v => v.trim()).find(v => v.startsWith(name + '='))?.slice(name.length + 1);
 const cookie = (request, name, value, seconds) => `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${seconds}${new URL(request.url).protocol === 'https:' ? '; Secure' : ''}`;
 export const starterRecipes = [
@@ -176,8 +188,14 @@ export async function handle(request, db, env = {}, transport = fetch) {
       }
     }
     if (request.method === 'GET') {
-      fail(path === 'state', 'Not found.', 404);
+      fail(path === 'state' || path === 'studio/versions', 'Not found.', 404);
       let row = await read(db);
+      if (path === 'studio/versions') {
+        fail(row, 'Set up your household first.', 409);
+        const auth = await authenticate(row.state, request);
+        fail(auth.user || auth.paired, 'Please sign in.', 401);
+        return json({ versions: await studioVersions(db), canEdit: auth.user?.role === 'parent' });
+      }
       if (!row) {
         const profile = await googleSetupProfile(request, db);
         return json({ setup: true, googleEnabled: googleConfigured(env), ...(profile ? { googleProfile: { name: profile.name, email: profile.email } } : {}) });
@@ -233,7 +251,7 @@ export async function handle(request, db, env = {}, transport = fetch) {
       cookies.push(cookie(request, 'dh_session', token, 7 * 86400));
       return json({ ok: true, ...(newRecoveryCode ? { recoveryCode: newRecoveryCode } : {}) }, 200, cookies);
     }
-    let extra = {};
+    let extra = {}, versionChanged = false;
     await change(db, async s => {
       const { user, paired } = await authenticate(s, request);
       if (path === 'logout') { const hash = await digest(cookieValue(request, 'dh_session') || ''); s.sessions = s.sessions.filter(x => x.hash !== hash); cookies.push(cookie(request, 'dh_session', '', 0)); return; }
@@ -263,6 +281,35 @@ export async function handle(request, db, env = {}, transport = fetch) {
           s.studioPlanVersion = (s.studioPlanVersion || 0) + 1;
           audit(s, user, 'saved the Home Studio layout');
           extra.studioPlanVersion = s.studioPlanVersion;
+          break;
+        }
+        case 'studio/versions/save': {
+          owner(s, user);
+          const versionKey = versionId(b.id);
+          const name = text(b.name, 'Version name', 60);
+          let plan;
+          try { plan = validateStudioPlan(b.plan); } catch (error) { throw new AppError(error.message); }
+          // A version copied from a browser keeps its own save time; a missing or future time becomes now.
+          const now = Date.now(), given = typeof b.savedAt === 'string' ? Date.parse(b.savedAt) : NaN;
+          const at = Number.isFinite(given) && given <= now + 60000 ? given : now;
+          const record = { id: versionKey, name, savedAt: new Date(at).toISOString(), savedBy: user.name, plan };
+          // Insert-or-ignore and the trim below are safe to repeat when the household write is retried.
+          await versionsQuery(async () => {
+            const inserted = await db.prepare('INSERT OR IGNORE INTO studio_versions (id, household_id, saved_at, data) VALUES (?, ?, ?, ?)').bind(versionKey, 'home', at, JSON.stringify(record)).run();
+            if (inserted.meta.changes === 1) versionChanged = true;
+            await db.prepare('DELETE FROM studio_versions WHERE household_id = ? AND id NOT IN (SELECT id FROM studio_versions WHERE household_id = ? ORDER BY saved_at DESC, id LIMIT ?)').bind('home', 'home', MAX_STUDIO_VERSIONS).run();
+          });
+          if (versionChanged) audit(s, user, `saved the Home Studio version “${name}”`);
+          extra.versions = await studioVersions(db);
+          break;
+        }
+        case 'studio/versions/remove': {
+          owner(s, user);
+          const versionKey = versionId(b.id);
+          const removed = await versionsQuery(() => db.prepare('DELETE FROM studio_versions WHERE household_id = ? AND id = ?').bind('home', versionKey).run());
+          if (removed.meta.changes === 1) versionChanged = true;
+          if (versionChanged) audit(s, user, 'deleted a Home Studio version');
+          extra.versions = await studioVersions(db);
           break;
         }
         case 'inventory/save': {

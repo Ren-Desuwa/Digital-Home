@@ -15,6 +15,13 @@
       "when": 1792352601699,
       "tag": "0001_google_oauth",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798776400000,
+      "tag": "0002_studio_versions",
+      "breakpoints": true
     }
   ]
 }

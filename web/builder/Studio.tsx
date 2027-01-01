@@ -5,10 +5,10 @@ import { AppWindow, Armchair, ArrowDownToLine, ArrowLeft, ArrowUpFromLine, BedDo
 import { MAX_FLOORS, MAX_FURNITURE, SIZE, STORAGE_KEY, addFloor, catalog, edgeAt, edgeOnFloor, emptyPlan, floorIsEmpty, footprint, levelOf, placeStairs, placementError, removeTopFloor, roofColors, roofStyles, stairDirection, stairError, stairFootprint, stairwellAt, starterPlan, surfaces, tileKey, validatePlan, wallKey, type Furnishing, type Hit, type Kind, type Plan, type Roof, type Stair, type Wall, type WallKind } from './model';
 import type { HomeScene } from './scene';
 import { NameInput } from './NameInput';
-import { connectHousehold, saveHouseholdLayout, type StudioBackend } from './household';
+import { connectHousehold, loadHouseholdVersions, removeHouseholdVersion, saveHouseholdLayout, saveHouseholdVersion, type StudioBackend, type VersionsResult } from './household';
 import RoomRoutines from './RoomRoutines';
 import { dragTarget, dropPiece, grabPiece, nudgePiece, type Grab } from './drag';
-import { MAX_VERSIONS, VERSIONS_KEY, addVersion, createVersion, matchingVersion, parseVersions, removeVersion, sameLayout, serializeVersions, versionLabel, type LayoutVersion } from './versions';
+import { MAX_VERSIONS, VERSIONS_KEY, addVersion, createVersion, matchingVersion, parseVersions, removeVersion, sameLayout, serializeVersions, versionLabel, versionsToCopy, type LayoutVersion } from './versions';
 import './studio.css';
 
 type Tool = 'select' | 'orbit' | 'floor' | 'room' | 'wall' | 'door' | 'window' | 'stairs' | 'furniture' | 'erase-floor' | 'erase-wall';
@@ -81,7 +81,11 @@ export default function Studio() {
   const householdVersion = useRef(0);
   const household = backend.kind === 'household' ? backend : null;
   const viewOnly = !!household && !household.canEdit;
+  // In the household, versions come from the household and every device shares them; elsewhere they stay in this browser.
   const [versions, setVersions] = useState<LayoutVersion[]>([]);
+  const [browserVersions, setBrowserVersions] = useState<LayoutVersion[]>([]);
+  const sharedVersions = useRef(false);
+  const [versionsBusy, setVersionsBusy] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [versionsBlocked, setVersionsBlocked] = useState(false);
   const [versionName, setVersionName] = useState('');
@@ -154,16 +158,19 @@ export default function Studio() {
     let cancelled = false;
     connectHousehold().then(found => {
       if (cancelled) return;
-      try { setVersions(parseVersions(localStorage.getItem(VERSIONS_KEY))); }
+      let local: LayoutVersion[] = [];
+      try { local = parseVersions(localStorage.getItem(VERSIONS_KEY)); setBrowserVersions(local); }
       catch { setVersionsBlocked(true); }
       if (found.kind === 'household') {
         setBackend(found); householdVersion.current = found.version;
+        sharedVersions.current = true; refreshVersions();
         const p = found.plan || found.migrated?.plan;
         if (p) loadPlan(p);
         setSaved(found.plan ? 'Saved in your household' : found.migrated ? 'Converted from your saved rooms · not saved yet' : found.canEdit ? 'Sample home · save to share it' : 'Sample home');
         if (found.migrated?.notes.length) setNotice(found.migrated.notes.join(' '));
         if (!found.canEdit) switchMode('explore');
       } else {
+        setVersions(local);
         if (found.kind === 'signed-out') setNotice('Sign in to Digital Home to save this home for your household. Until then it saves in this browser.');
         loadLocal();
       }
@@ -184,7 +191,7 @@ export default function Studio() {
   useEffect(() => {
     if (!ready) return;
     const listener = (e: StorageEvent) => {
-      if (e.key === VERSIONS_KEY) { try { setVersions(parseVersions(e.newValue)); setVersionsBlocked(false); } catch { setVersionsBlocked(true); } }
+      if (e.key === VERSIONS_KEY) { try { const list = parseVersions(e.newValue); setBrowserVersions(list); if (!sharedVersions.current) setVersions(list); setVersionsBlocked(false); } catch { setVersionsBlocked(true); } }
       if (e.key === STORAGE_KEY && e.newValue && e.newValue !== savedPlan.current) { setStorageBlocked(true); setSaved('Changed in another tab'); setNotice('This home changed in another tab. Export your work, then reload to use that version. Automatic saving is paused.'); }
     };
     window.addEventListener('storage', listener); return () => window.removeEventListener('storage', listener);
@@ -219,6 +226,8 @@ export default function Studio() {
     };
     window.addEventListener('keydown', keys); return () => window.removeEventListener('keydown', keys);
   });
+  // Opening Versions fetches the household's list again, so saves from other devices show up.
+  useEffect(() => { if (versionsOpen && sharedVersions.current) refreshVersions(); }, [versionsOpen]);
   useEffect(() => { if (newDialog || help || versionsOpen) { if (!modalRef.current?.open) modalRef.current?.showModal(); } else modalRef.current?.close(); }, [newDialog, help, versionsOpen]);
   useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(''), 6000); return () => clearTimeout(t); }, [notice]);
   useEffect(() => {
@@ -332,30 +341,61 @@ export default function Studio() {
   function closeDialogs() { setNewDialog(false); setHelp(false); setVersionsOpen(false); setConfirmDelete(''); }
   function writeVersions(change: (list: LayoutVersion[]) => LayoutVersion[]) {
     if (versionsBlocked) { setNotice('Saved versions in this browser could not be read, so they were left untouched. Export your layout to keep a copy.'); return null; }
-    try { const list = change(parseVersions(localStorage.getItem(VERSIONS_KEY))); localStorage.setItem(VERSIONS_KEY, serializeVersions(list)); setVersions(list); return list; }
+    try { const list = change(parseVersions(localStorage.getItem(VERSIONS_KEY))); localStorage.setItem(VERSIONS_KEY, serializeVersions(list)); setBrowserVersions(list); setVersions(list); return list; }
     catch { setNotice('Couldn’t save versions on this device. Browser storage may be full or turned off. Export your layout to keep a copy.'); return null; }
   }
-  function saveVersion() {
+  /** Apply a household versions result. Returns the new list, or null after showing why it failed. */
+  function applyShared(result: VersionsResult) {
+    if (!result.ok) { setNotice(result.message); return null; }
+    setVersions(result.versions); return result.versions;
+  }
+  async function refreshVersions() { const result = await loadHouseholdVersions(); if (result.ok) setVersions(result.versions); else setNotice(result.message); }
+  async function saveVersion() {
     const existing = matchingVersion(versions, plan);
     if (existing) { setNotice(`This layout is already saved as “${existing.name}”.`); return; }
     let version: LayoutVersion;
     try { version = createVersion(plan, versionName, new Date(), crypto.randomUUID()); } catch { setNotice('This layout could not be saved as a version.'); return; }
     const full = versions.length >= MAX_VERSIONS;
-    if (writeVersions(list => addVersion(list, version))) { setVersionName(''); setNotice(full ? `Saved “${version.name}”. The oldest version was removed to keep ${MAX_VERSIONS}.` : `Saved “${version.name}”.`); }
+    const done = () => { setVersionName(''); setNotice(full ? `Saved “${version.name}”. The oldest version was removed to keep ${MAX_VERSIONS}.` : `Saved “${version.name}”.${household ? ' Everyone at home can see it.' : ''}`); };
+    if (!household) { if (writeVersions(list => addVersion(list, version))) done(); return; }
+    if (viewOnly) return;
+    setVersionsBusy(true);
+    if (applyShared(await saveHouseholdVersion(version))) done();
+    setVersionsBusy(false);
+  }
+  /** Copy versions saved in this browser before Studio shared them, oldest first. Browser copies stay as they are. */
+  async function copyBrowserVersions() {
+    const pending = versionsToCopy(browserVersions, versions);
+    if (!household || viewOnly || !pending.length) return;
+    setVersionsBusy(true);
+    let copied = 0, list = versions;
+    for (const version of pending) { const next = applyShared(await saveHouseholdVersion(version)); if (!next) break; list = next; copied++; }
+    setVersionsBusy(false);
+    if (!copied) return;
+    const kept = pending.filter(v => list.some(x => x.id === v.id)).length;
+    setNotice(`Copied ${copied === 1 ? 'one version' : `${copied} versions`} from this browser to your household.${kept < copied ? ` Only the newest ${MAX_VERSIONS} are kept, so ${copied - kept === 1 ? 'one older version was' : `${copied - kept} older versions were`} left out.` : ''}`);
   }
   function restoreVersion(version: LayoutVersion) {
     closeDialogs(); if (viewOnly) return;
     if (sameLayout(version.plan, plan)) { setPreviewId(''); setNotice('This version is already your current layout.'); return; }
     // Keep the layout being replaced as a version too, so restoring never loses work after the undo history is gone.
-    if (!versionsBlocked && !matchingVersion(versions, plan)) {
-      try { const keep = createVersion(plan, `Before restoring ${version.name}`, new Date(), crypto.randomUUID()); writeVersions(list => addVersion(list, keep)); } catch { /* the restore itself can still be undone */ }
+    if ((household || !versionsBlocked) && !matchingVersion(versions, plan)) {
+      try {
+        const keep = createVersion(plan, `Before restoring ${version.name}`, new Date(), crypto.randomUUID());
+        if (household) saveHouseholdVersion(keep).then(applyShared); else writeVersions(list => addVersion(list, keep));
+      } catch { /* the restore itself can still be undone */ }
     }
     commit(version.plan); setRoomId(version.plan.rooms[0].id); setSelected(''); chooseTool('select');
     setNotice(`Restored “${version.name}”. Undo brings back the layout you had.${household ? ' Save home to share it with your household.' : ''}`);
   }
-  function deleteVersion(version: LayoutVersion) {
-    if (writeVersions(list => removeVersion(list, version.id))) { if (previewId === version.id) setPreviewId(''); setNotice(`Deleted “${version.name}”.`); }
+  async function deleteVersion(version: LayoutVersion) {
     setConfirmDelete('');
+    const done = () => { if (previewId === version.id) setPreviewId(''); setNotice(`Deleted “${version.name}”.`); };
+    if (!household) { if (writeVersions(list => removeVersion(list, version.id))) done(); return; }
+    if (viewOnly) return;
+    setVersionsBusy(true);
+    if (applyShared(await removeHouseholdVersion(version.id))) done();
+    setVersionsBusy(false);
   }
   function cancelPlanDrag() { planPointer.current = null; grab.current = null; setPlanDrag(null); }
   const hint = mode === 'explore' || tool === 'orbit' ? 'Drag to orbit · scroll to zoom · two fingers to pan' : tool === 'furniture' ? `${moving ? 'Move' : 'Place'} ${catalog[kind].name.toLowerCase()} · R to rotate · right-drag to orbit` : tool === 'stairs' ? 'Click a floor tile to place stairs · R turns them · they climb to the floor above' : tool === 'select' ? 'Drag a piece to move it · arrow keys nudge · right-drag to orbit · scroll to zoom' : ['wall', 'door', 'window', 'erase-wall'].includes(tool) ? 'Choose a tile edge · drag to draw walls · right-drag to orbit' : 'Click or drag across tiles · right-drag to orbit · scroll to zoom';
@@ -462,10 +502,11 @@ export default function Studio() {
     <input ref={importInput} type="file" accept=".json,application/json" hidden aria-label="Import layout file" onChange={importPlan} />
     {notice && <div className="studio-toast" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice('')}><X size={15} /></button></div>}
     <dialog ref={modalRef} className="studio-dialog" aria-labelledby="studio-dialog-title" onCancel={closeDialogs} onClick={e => { if (e.target === e.currentTarget) closeDialogs(); }}><button className="dialog-close studio-icon" aria-label="Close dialog" onClick={closeDialogs}><X size={18} /></button>{versionsOpen ? <><span className="dialog-symbol"><Layers3 size={28} /></span><h2 id="studio-dialog-title">Layout versions</h2>
-      <p>Keep a copy of this layout before trying something new. Versions stay in this browser, up to {MAX_VERSIONS}. Restoring one can be undone.</p>
-      <form className="version-save" onSubmit={e => { e.preventDefault(); saveVersion(); }}><input aria-label="Version name" maxLength={60} placeholder="Name this version (optional)" value={versionName} onChange={e => setVersionName(e.target.value)} /><button className="studio-button" type="submit" disabled={versionsBlocked}><Save size={15} />Save version</button></form>
-      {versionsBlocked && <small className="version-warning">Saved versions in this browser could not be read, so they were left untouched.</small>}
-      {versions.length ? <ul className="version-list">{versions.map(v => <li key={v.id} className={v.id === previewId ? 'active' : ''}><PlanThumb plan={v.plan} /><div><strong>{v.name}</strong><small>{versionLabel(v.savedAt)} · {v.plan.furniture.length} pieces{sameLayout(v.plan, plan) ? ' · current layout' : ''}</small><span className="version-actions"><button onClick={() => { setPreviewId(v.id); closeDialogs(); }}>Preview</button><button disabled={viewOnly} onClick={() => restoreVersion(v)}>Restore</button>{confirmDelete === v.id ? <button className="danger" onClick={() => deleteVersion(v)}>Confirm delete</button> : <button onClick={() => setConfirmDelete(v.id)}>Delete</button>}</span></div></li>)}</ul> : <p className="version-empty">No saved versions yet.</p>}
-    </> : newDialog ? <><span className="dialog-symbol"><House size={28} /></span><h2 id="studio-dialog-title">A fresh beginning.</h2><p>Start with a cozy little home or a blank canvas. Export your current layout to keep a separate copy. You can undo this change.</p><button className="new-option" onClick={() => reset(false)}><House size={24} /><span><strong>A little starter home</strong><small>Four rooms, a few favorite pieces. Make it yours.</small></span><ChevronRight size={18} /></button><button className="new-option" onClick={() => reset(true)}><Grid2X2 size={24} /><span><strong>An empty plot</strong><small>20 × 20 tiles and all the possibilities.</small></span><ChevronRight size={18} /></button><button className="inspector-text-button" onClick={exportPlan}>Export current home first</button></> : <><span className="dialog-symbol"><Sparkles size={28} /></span><h2 id="studio-dialog-title">Make a little space.</h2><p>Choose Floors and paint tiles. Each tile is one square meter. Choose Walls, Doors or Windows and place them along tile edges. Windows come with a sill or as tall floor-to-ceiling glass.</p><p>Add floor builds a new storey above. Pick a floor in the Floors list to build on it; floors above it are hidden until you turn on Floors above. Stairs are 1 × 3 m and climb to the next floor; placing them opens the floor above. Choose a roof style under The roof. It covers every floor with nothing built above it, and Explore shows it.</p><p>Pick a furniture piece, point to a floor and click to place. Press R to rotate it. With Select, drag a placed piece to move it: it snaps to the grid and stays put if something is in the way. Select a piece to rotate, recolor or remove it, or nudge it one tile with the arrow keys.</p><p>Right-drag to orbit. Scroll to zoom. On touchscreens, tap to place, drag a piece with one finger, use two fingers to zoom/pan, and choose Camera mode to orbit with one finger.</p><p>Changes save in this browser. Use Versions to keep named copies you can preview and restore. Export/import transfers layouts between devices. This studio preview is separate from household accounts and chores.</p><button className="studio-button" onClick={() => setHelp(false)}>Let’s make it home <ArrowLeft size={15} style={{ transform: 'rotate(180deg)' }} /></button></>}</dialog>
+      <p>{household ? <>Keep a copy of this layout before trying something new. Versions are shared with your household on every device, up to {MAX_VERSIONS}.{viewOnly ? ' Only parents can save or delete them.' : ' Restoring one can be undone.'}</> : <>Keep a copy of this layout before trying something new. Versions stay in this browser, up to {MAX_VERSIONS}. Restoring one can be undone.</>}</p>
+      {!viewOnly && <form className="version-save" onSubmit={e => { e.preventDefault(); saveVersion(); }}><input aria-label="Version name" maxLength={60} placeholder="Name this version (optional)" value={versionName} onChange={e => setVersionName(e.target.value)} /><button className="studio-button" type="submit" disabled={versionsBusy || (!household && versionsBlocked)}><Save size={15} />Save version</button></form>}
+      {!household && versionsBlocked && <small className="version-warning">Saved versions in this browser could not be read, so they were left untouched.</small>}
+      {household && !viewOnly && versionsToCopy(browserVersions, versions).length > 0 && <p className="version-copy"><span>{versionsToCopy(browserVersions, versions).length === 1 ? 'One version is' : `${versionsToCopy(browserVersions, versions).length} versions are`} saved only in this browser.</span><button className="studio-button secondary" disabled={versionsBusy} onClick={copyBrowserVersions}>Copy to household</button></p>}
+      {versions.length ? <ul className="version-list">{versions.map(v => <li key={v.id} className={v.id === previewId ? 'active' : ''}><PlanThumb plan={v.plan} /><div><strong>{v.name}</strong><small>{versionLabel(v.savedAt)}{v.savedBy ? ` · by ${v.savedBy}` : ''} · {v.plan.furniture.length} pieces{sameLayout(v.plan, plan) ? ' · current layout' : ''}</small><span className="version-actions"><button onClick={() => { setPreviewId(v.id); closeDialogs(); }}>Preview</button><button disabled={viewOnly} onClick={() => restoreVersion(v)}>Restore</button>{viewOnly ? null : confirmDelete === v.id ? <button className="danger" disabled={versionsBusy} onClick={() => deleteVersion(v)}>Confirm delete</button> : <button onClick={() => setConfirmDelete(v.id)}>Delete</button>}</span></div></li>)}</ul> : <p className="version-empty">No saved versions yet.</p>}
+    </> : newDialog ? <><span className="dialog-symbol"><House size={28} /></span><h2 id="studio-dialog-title">A fresh beginning.</h2><p>Start with a cozy little home or a blank canvas. Export your current layout to keep a separate copy. You can undo this change.</p><button className="new-option" onClick={() => reset(false)}><House size={24} /><span><strong>A little starter home</strong><small>Four rooms, a few favorite pieces. Make it yours.</small></span><ChevronRight size={18} /></button><button className="new-option" onClick={() => reset(true)}><Grid2X2 size={24} /><span><strong>An empty plot</strong><small>20 × 20 tiles and all the possibilities.</small></span><ChevronRight size={18} /></button><button className="inspector-text-button" onClick={exportPlan}>Export current home first</button></> : <><span className="dialog-symbol"><Sparkles size={28} /></span><h2 id="studio-dialog-title">Make a little space.</h2><p>Choose Floors and paint tiles. Each tile is one square meter. Choose Walls, Doors or Windows and place them along tile edges. Windows come with a sill or as tall floor-to-ceiling glass.</p><p>Add floor builds a new storey above. Pick a floor in the Floors list to build on it; floors above it are hidden until you turn on Floors above. Stairs are 1 × 3 m and climb to the next floor; placing them opens the floor above. Choose a roof style under The roof. It covers every floor with nothing built above it, and Explore shows it.</p><p>Pick a furniture piece, point to a floor and click to place. Press R to rotate it. With Select, drag a placed piece to move it: it snaps to the grid and stays put if something is in the way. Select a piece to rotate, recolor or remove it, or nudge it one tile with the arrow keys.</p><p>Right-drag to orbit. Scroll to zoom. On touchscreens, tap to place, drag a piece with one finger, use two fingers to zoom/pan, and choose Camera mode to orbit with one finger.</p><p>{household ? 'Save home shares your layout with your household. Use Versions to keep named copies everyone at home can preview; parents can restore them. Export/import keeps a file copy.' : 'Changes save in this browser. Use Versions to keep named copies you can preview and restore. Export/import transfers layouts between devices.'}</p><button className="studio-button" onClick={() => setHelp(false)}>Let’s make it home <ArrowLeft size={15} style={{ transform: 'rotate(180deg)' }} /></button></>}</dialog>
   </main>;
 }

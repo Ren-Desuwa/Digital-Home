@@ -1,5 +1,6 @@
 import { validatePlan, type Plan } from './model';
 import { fromRoomsLayout, type RoomsLayout } from './migrate';
+import { readVersions, type LayoutVersion } from './versions';
 
 // Studio runs in two places: inside the household app (same-origin /api) and as a static Vercel
 // site with no backend. Anything other than a household JSON response keeps Studio browser-local.
@@ -77,4 +78,32 @@ export async function linkChoreToRoom(choreId: string, roomId: string | null, fe
     const { status, body } = await post('chores/set-room', { id: choreId, roomId }, fetchImpl);
     return status === 200 ? '' : body.error || 'The routine could not be linked.';
   } catch { return 'The household could not be reached.'; }
+}
+
+// Layout versions shared through the household. Every result carries the household's whole list,
+// so each device shows the same versions after any save or delete.
+export type VersionsResult = { ok: true; versions: LayoutVersion[] } | { ok: false; message: string };
+const versionsFrom = (body: State, fallback: string): VersionsResult => {
+  try { return { ok: true, versions: readVersions(body.versions) }; } catch { return { ok: false, message: body.error || fallback }; }
+};
+
+export async function loadHouseholdVersions(fetchImpl: Fetch = fetch): Promise<VersionsResult> {
+  try {
+    const response = await fetchImpl('/api/studio/versions', { credentials: 'same-origin', headers: { accept: 'application/json' } });
+    return versionsFrom((await readJson(response)) || {}, 'Your household’s saved versions could not be loaded.');
+  } catch { return { ok: false, message: 'The household could not be reached, so saved versions could not be loaded.' }; }
+}
+
+export async function saveHouseholdVersion(version: LayoutVersion, fetchImpl: Fetch = fetch): Promise<VersionsResult> {
+  try {
+    const { status, body } = await post('studio/versions/save', { id: version.id, name: version.name, savedAt: version.savedAt, plan: validatePlan(version.plan) }, fetchImpl);
+    return status === 200 ? versionsFrom(body, 'The version was saved, but the list could not be read. Reopen Versions.') : { ok: false, message: body.error || 'The household could not save this version. Please try again.' };
+  } catch { return { ok: false, message: 'The household could not be reached, so this version was not saved.' }; }
+}
+
+export async function removeHouseholdVersion(id: string, fetchImpl: Fetch = fetch): Promise<VersionsResult> {
+  try {
+    const { status, body } = await post('studio/versions/remove', { id }, fetchImpl);
+    return status === 200 ? versionsFrom(body, 'The version was deleted, but the list could not be read. Reopen Versions.') : { ok: false, message: body.error || 'The household could not delete this version. Please try again.' };
+  } catch { return { ok: false, message: 'The household could not be reached, so this version was not deleted.' }; }
 }
